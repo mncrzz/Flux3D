@@ -5,11 +5,13 @@ in vec2 uv, lightUV;
 in vec4 vertexLight;
 out vec4 color;
 
+uniform bool useBakedLight;
 uniform sampler2D baseMap, normalMap, ormMap, irradianceMap, directionMap;
 uniform sampler2D mirrorMap, shadowDepth, paintMap, paintN, grunge, grungeN, signs, brick;
 uniform samplerCube room;
 uniform sampler2DShadow sunMap, spotMap;
 uniform mat4 sunVP, spotVP, mirrorVP;
+uniform vec4 ignition;
 uniform vec3 camera, sunDir, sun, torchPos, torchDir;
 uniform vec3 probeCenter, probeLower, probeUpper;
 uniform vec4 coeff;
@@ -153,7 +155,11 @@ void main() {
     float nv=sat(dot(ng,v));
     vec4 baked=vertexLight;
     vec3 dominant=vertexDirection;
-    if(lightUV.x>0.) {
+    if(!useBakedLight) {
+        float sky=ng.y*.5+.5;
+        baked=vec4(mix(vec3(.048,.040,.034),vec3(.143,.163,.189),sky),1.);
+        dominant=vec3(0.,1.,0.);
+    } else if(lightUV.x>0.) {
         baked=texture(irradianceMap,lightUV);
         dominant=texture(directionMap,lightUV).rgb*2.-1.;
     }
@@ -376,6 +382,11 @@ void main() {
     if(visibility>0.) result+=brdf(base,m,r,n,v,sunDir)*sun*visibility;
     if(kind==7 && !cutWire) result+=base*max(0.,-nl)*sun*.135;
     if(flashlight) result+=torch(base,m,r,n,ng,v);
+    if(ignition.w>.002){
+        vec3 delta=ignition.xyz-P;
+        float sq=dot(delta,delta);
+        result+=brdf(base,m,r,n,v,normalize(delta))*vec3(3.43,1.42,.51)*ignition.w/(sq+.055);
+    }
     for(int i=0;i<lightCount;i++){
         vec3 delta=liveLights[i].xyz-P;
         float d2=max(dot(delta,delta),.001);

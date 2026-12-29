@@ -457,7 +457,6 @@ unsigned int RenderSystem::getOrRenderModelThumbnail(const std::string& path) {
     surfaceShader->setVec3("lightPos", center + glm::vec3(radius * 2.5f, radius * 3.5f, radius * 2.8f));
     surfaceShader->setVec3("lightColor", glm::vec3(1.0f, 0.98f, 0.94f));
     surfaceShader->setFloat("lightIntensity", 4.5f);
-    surfaceShader->setVec3("albedo", glm::vec3(0.85f, 0.85f, 0.88f));
     surfaceShader->setFloat("roughness", 0.50f);
     surfaceShader->setFloat("metallic", 0.15f);
     surfaceShader->setVec3("emissionColor", glm::vec3(0.0f));
@@ -468,6 +467,7 @@ unsigned int RenderSystem::getOrRenderModelThumbnail(const std::string& path) {
     surfaceShader->setVec2("uvTiling", glm::vec2(1.0f, 1.0f));
 
     for (const auto& mb : mdl->meshes) {
+        surfaceShader->setVec3("albedo", mb.tint * glm::vec3(0.85f, 0.85f, 0.88f));
         unsigned int diffuseTex = mb.diffuseTex;
         surfaceShader->setBool("hasAlbedoMap", diffuseTex != 0);
         if (diffuseTex != 0) {
@@ -563,6 +563,8 @@ void RenderSystem::renderDecals(const World& world, const glm::mat4& view, const
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     glEnable(GL_POLYGON_OFFSET_FILL);
+    const bool cull=glIsEnabled(GL_CULL_FACE);
+    glDisable(GL_CULL_FACE);
     glPolygonOffset(-2.0f, -2.0f);
 
     surfaceShader->use();
@@ -584,7 +586,15 @@ void RenderSystem::renderDecals(const World& world, const glm::mat4& view, const
         float alpha = std::clamp(d.lifetime / (d.maxLifetime * 0.15f), 0.0f, 1.0f) * d.color.a;
         if (alpha <= 0.001f) continue;
 
-        glm::vec3 normal = (glm::dot(d.normal, d.normal) > 0.0001f) ? glm::normalize(d.normal) : glm::vec3(0, 1, 0);
+        glm::vec3 position = d.position;
+        glm::vec3 normal = d.normal;
+        if (d.owner) {
+            if (!world.isGloballyActive(d.owner)) continue;
+            const auto model = world.getRenderMatrix(d.owner);
+            position = glm::vec3(model * glm::vec4(position, 1));
+            normal = glm::transpose(glm::inverse(glm::mat3(model))) * normal;
+        }
+        normal = glm::normalize(normal);
         glm::vec3 up = (std::abs(normal.y) < 0.99f) ? glm::vec3(0, 1, 0) : glm::vec3(0, 0, 1);
         glm::vec3 right = glm::normalize(glm::cross(up, normal));
         up = glm::normalize(glm::cross(normal, right));
@@ -593,10 +603,11 @@ void RenderSystem::renderDecals(const World& world, const glm::mat4& view, const
         m[0] = glm::vec4(right * d.size.x, 0.0f);
         m[1] = glm::vec4(normal * 0.005f, 0.0f);
         m[2] = glm::vec4(up * d.size.y, 0.0f);
-        m[3] = glm::vec4(d.position + normal * 0.004f, 1.0f);
+        m[3] = glm::vec4(position + normal * 0.004f, 1.0f);
 
         surfaceShader->setMat4("model", m);
-        surfaceShader->setVec3("albedo", glm::vec3(d.color) * alpha);
+        surfaceShader->setVec3("albedo", glm::vec3(d.color));
+        surfaceShader->setFloat("decalOpacity",alpha);
         surfaceShader->setFloat("roughness", 0.9f);
         surfaceShader->setFloat("metallic", 0.0f);
 
@@ -614,6 +625,8 @@ void RenderSystem::renderDecals(const World& world, const glm::mat4& view, const
     }
     glBindVertexArray(0);
 
+    surfaceShader->setFloat("decalOpacity",0.f);
+    if(cull)glEnable(GL_CULL_FACE);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
@@ -887,6 +900,7 @@ void RenderSystem::render(const World& world, Camera& camera, float time, int wi
         } else if (obj.mesh.shape == ObjectShape::CustomModel) {
             if (const ModelAsset* mdl = getOrLoadModel(obj.mesh.modelPath,!toViewportTexture)) {
                 for (const auto& mb : mdl->meshes) {
+                    shader->setVec3("albedo", overrideTex ? obj.mesh.albedo : obj.mesh.albedo * mb.tint);
                     unsigned int tex = overrideTex ? overrideTex : mb.diffuseTex;
                     shader->setBool("hasAlbedoMap", tex != 0);
                     if (tex != 0) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, tex); }

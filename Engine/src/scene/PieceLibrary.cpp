@@ -6,6 +6,8 @@
 #include <set>
 #include <stdexcept>
 #include <iostream>
+#include <iomanip>
+#include <unordered_map>
 
 namespace Flux {
 using namespace Environment;
@@ -80,6 +82,8 @@ void PieceLibrary::load(const std::filesystem::path& file, const std::vector<Ver
         for(auto& g:groups) draws.push_back({g,-1});
         return;
     }
+    meshFile=file;
+    meshFile.replace_extension(".fluxmesh");
     std::ifstream input(file,std::ios::binary);
     U32 h[5]{};
     if (!input.read(reinterpret_cast<char*>(h),sizeof(h)) || std::memcmp(h,"FPT1",4) ||
@@ -211,6 +215,90 @@ SceneObject* PieceLibrary::spawn(World& world,int partId,vec3 bottom) const {
     o->mesh.part=partId;
     world.rebuildPhysicsBody(*o);
     return o;
+}
+
+SceneObject* PieceLibrary::addGroup(World& world,const std::vector<int>& keys) const {
+    if(keys.empty())return nullptr;
+    std::vector<SceneObject> batch;
+    batch.reserve(keys.size()+1);
+    auto folder=[&](const char* name,int parent){
+        auto& node=batch.emplace_back();
+        node.id=int(batch.size());
+        node.parentId=parent;
+        node.name=name;
+        node.mesh.enabled=node.collider.enabled=false;
+        node.mesh.shape=ObjectShape::Empty;
+        return node.id;
+    };
+    int root=folder("Environment",0);
+    std::unordered_map<std::string,int> categories;
+    for(int key:keys){
+        auto* part=get(key);
+        if(!part)return nullptr;
+        int& parent=categories[part->category];
+        if(!parent)parent=folder(part->category,root);
+        auto& item=batch.emplace_back();
+        item.id=int(batch.size());
+        item.parentId=parent;
+        item.name=part->label;
+        item.position=part->center();
+        item.mesh.shape=ObjectShape::SetPiece;
+        item.mesh.part=key;
+        item.mesh.albedo=vec3(1);
+        item.collider.enabled=false;
+    }
+    return world.insertSubtree(std::move(batch),0,false);
+}
+
+bool PieceLibrary::writeObj(int part,std::ostream& out) const {
+    auto* entry=get(part);
+    if(!entry)return false;
+    std::ifstream input(meshFile,std::ios::binary);
+    Header header{};
+    if(!input.read(reinterpret_cast<char*>(&header),sizeof(header)) || std::memcmp(header.magic,"FEN1",4) ||
+       header.vertices!=position.size() || header.indices!=indices.size())return false;
+    const auto offset=sizeof(header)+header.materials*sizeof(Material)+header.groups*sizeof(Group)+
+                      header.lights*sizeof(Light);
+    std::vector<U32> keys;
+    visitMesh(part,[&](U32 start,U32 count,U32){
+        keys.insert(keys.end(),indices.begin()+start,indices.begin()+start+count);
+    });
+    if(keys.empty())return false;
+    std::sort(keys.begin(),keys.end());
+    keys.erase(std::unique(keys.begin(),keys.end()),keys.end());
+    // Read only this part's vertex spans. Physics keeps positions but discards the UVs and normals.
+    std::vector<Vertex> vertices(keys.size());
+    for(size_t begin=0,end;begin<keys.size();begin=end){
+        end=begin+1;
+        while(end<keys.size() && keys[end]==keys[end-1]+1)++end;
+        input.seekg(offset+keys[begin]*sizeof(Vertex));
+        if(!input.read(reinterpret_cast<char*>(&vertices[begin]),(end-begin)*sizeof(Vertex)))return false;
+    }
+    out.imbue(std::locale::classic());
+    out<<std::setprecision(9)<<"o Part_"<<part<<'\n';
+    for(auto& v:vertices){
+        auto p=v.position-entry->center();
+        out<<"v "<<p.x<<' '<<p.y<<' '<<p.z<<'\n';
+    }
+    for(auto& v:vertices)out<<"vt "<<v.uv.x<<' '<<v.uv.y<<'\n';
+    auto normal=[](U32 packed){
+        int n=int(packed&1023);
+        return std::max(-1.f,float(n>=512?n-1024:n)/511.f);
+    };
+    for(auto& v:vertices)
+        out<<"vn "<<normal(v.normal)<<' '<<normal(v.normal>>10)<<' '<<normal(v.normal>>20)<<'\n';
+    visitMesh(part,[&](U32 first,U32 count,U32 group){
+        out<<"g Surface_"<<group<<'\n';
+        for(U32 i=first;i<first+count;i+=3){
+            out<<'f';
+            for(int j=0;j<3;++j){
+                auto index=1+(std::lower_bound(keys.begin(),keys.end(),indices[i+j])-keys.begin());
+                out<<' '<<index<<'/'<<index<<'/'<<index;
+            }
+            out<<'\n';
+        }
+    });
+    return out.good();
 }
 
 bool PieceLibrary::editedAt(vec3 p) const {

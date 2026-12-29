@@ -6,6 +6,7 @@ namespace Flux {
 struct RenderSettings {
     std::string environmentFile;
     bool editableEnvironment = false;
+    bool bakedLighting = true;
     std::string assetRoot;
     bool planarReflections = true;
     bool bodyLens = true;

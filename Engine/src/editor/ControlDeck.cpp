@@ -298,6 +298,8 @@ std::vector<Row> makeRows(){
     add("localRange","Range",[](Context& c,const char* n){slider(n,c.selected->light.range,1,100,"%.1f m");});
     add("localCone","Spot cutoff",[](Context& c,const char* n){slider(n,c.selected->light.spotCutoffDeg,5,75,"%.1f deg");});
 
+    group(Page::Lighting,"Environment",Environment);
+    toggleSetting("bakedLighting","Baked lighting",&RenderSettings::bakedLighting);
     group(Page::Lighting,"Reflections",Environment);
     toggleSetting("planar","Planar",&RenderSettings::planarReflections);
     toggleSetting("ssr","Screen space (SSR)",&RenderSettings::screenReflections);

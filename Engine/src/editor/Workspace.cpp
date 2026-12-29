@@ -170,8 +170,12 @@ void EditorUI::saveProject(World& world,RenderSystem& renderer,ProjectManager& p
     }else {notice("Save failed");lua.appendLog("[Error] Could not write scene");}
 }
 void EditorUI::buildDialog(ProjectManager& project){
-    std::snprintf(buildTitleBuf,sizeof(buildTitleBuf),"%s",project.getProject().name.c_str());
-    buildSettings.startupScene=project.getProject().activeScene;
+    buildSettings=project.loadBuildSettings();
+    std::snprintf(buildTitleBuf,sizeof(buildTitleBuf),"%s",buildSettings.gameTitle.c_str());
+    std::snprintf(buildVersionBuf,sizeof(buildVersionBuf),"%s",buildSettings.version.c_str());
+    std::snprintf(buildAuthorBuf,sizeof(buildAuthorBuf),"%s",buildSettings.author.c_str());
+    std::snprintf(buildIconBuf,sizeof(buildIconBuf),"%s",buildSettings.iconPath.c_str());
+    lastBuildStatus.clear();
     openBuildModal=true;
 }
 
@@ -202,8 +206,20 @@ void EditorUI::renderToolbar(World& world,ProjectManager& project,RenderSystem& 
     playbackButton(0);
     auto& io=ImGui::GetIO();
     if(start || (!io.WantTextInput && deck.listening<0 && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel) && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P,false))){
-        play=!play;paused=false;stepOnce=false;
-        if(play)ImGui::SetWindowFocus("Scene");
+        std::string error,file;
+        int line=0;
+        if(!play && !scriptEditor.saveAll(lua,renderer))error=scriptEditor.lastError;
+        if(!play && error.empty())lua.checkComponents(world.getObjects(),project.getScriptsDir(),error,file,line);
+        if(!error.empty()){
+            lua.appendLog("[Script Error] "+error);
+            notice(error);
+            maxScene=false;
+            if(!file.empty()){openScriptInEditor(file,project,lua);scriptEditor.reveal(line);}
+            else ImGui::SetWindowFocus("Lua");
+        }else{
+            play=!play;paused=false;stepOnce=false;
+            if(play)ImGui::SetWindowFocus("Scene");
+        }
     }
     if(play){
         next();if(control("##pause",Mark::Pause,nullptr,"Pause",paused,ink,h))paused=!paused;
@@ -376,6 +392,7 @@ void EditorUI::workspace(World& world,RenderSystem& renderer,LuaEngine& lua,Proj
         else if(preview=="SSR"){hud.stats=true;s.screenReflections=true;selectionType=HierarchySelection::StarLight;}
         else if(preview=="Commands")showCommands=true;
         else if(preview=="Build")buildDialog(project);
+        else if(preview=="Parts"){allParts=true;ImGui::SetWindowFocus("Models");}
         else if(preview=="Guide" || preview=="About"){helpPage=preview=="Guide"?0:2;showHelp=true;}
         else if(preview=="Normals")s.diagnostic=2;
         else if(preview=="Depth")s.diagnostic=4;
@@ -483,7 +500,7 @@ void EditorUI::viewportTools(RenderSystem& renderer,Camera& cam,bool playing){
     if(width>206){
         float right=width-(width>575?128:76);
         ImGui::SameLine(std::max(right,ImGui::GetItemRectMax().x-ImGui::GetWindowPos().x+2));
-        if(control("##metrics",Mark::Speed,width>575?"HUD":nullptr,"Configure overlay",hud.stats||hud.modes||hud.coordinates,ink,height))
+        if(control("##metrics",Mark::Speed,width>575?"HUD":nullptr,"Configure overlay",(!playing || hud.duringPlay) && (hud.stats||hud.modes||hud.coordinates),ink,height))
             ImGui::OpenPopup("##HUD");
         ImGui::SetNextWindowSizeConstraints({248,0},{400,560});
         if(ImGui::BeginPopup("##HUD")){hudMenu();ImGui::EndPopup();}
@@ -664,6 +681,8 @@ void EditorUI::commands(World& world,RenderSystem& renderer,LuaEngine& lua,Proje
         if(!play){add("Save scene",4,0,"Ctrl + S");add("Build project",5);}
         add("Default workspace",6);add("Camera and lens",7);add("Lighting",8);
         if(!play){add("Create a point light",9);add("Create a cube",10);}
+        for(const auto& script:project.listAssets("Scripts"))
+            if(std::filesystem::u8path(script).extension()==".lua")add("Edit "+script,16,0,"Lua",script);
         for(int i=0;i<IM_ARRAYSIZE(allWindows);i++){
             if((i==3||i==4) && !renderer.getEnvironment())continue;
             add(std::string("Open ")+allWindows[i],11,i);
@@ -759,6 +778,7 @@ void EditorUI::commands(World& world,RenderSystem& renderer,LuaEngine& lua,Proje
         }
         case 11:maxScene=false;ImGui::SetWindowFocus(allWindows[r.id]);break;
         case 12:maxScene=false;choose(r.id);frameObject(world,cam,r.id);break;
+        case 16:maxScene=false;openScriptInEditor(r.control,project,lua);break;
         case 13:case 14:case 15:
             maxScene=false;
             if(r.kind==13)deck.reveal(r.control);
@@ -939,10 +959,11 @@ void EditorUI::helpDialog(){
         };
         if(helpPage==0){
             note("01    Осмотр сцены","Удерживай правую кнопку мыши и двигайся клавишами WASD. Выбери объект в Scene или Hierarchy и используй Frame selection на панели сцены.");
-            note("02    Свой проект","В File выбери New project. Шаблон Material studio сразу даёт свет и материалы. Для пустой сцены выбери Empty.");
+            note("02    Свой проект","В File выбери New project → Pickup run. Открой Game.lua через Ctrl+K, измени radius и сохрани код через Ctrl+S.");
             note("03    Объекты и материалы","Добавь куб через плюс в Hierarchy. Перетащи материал из Project на куб. Кнопка Edit graph в Inspector откроет граф.");
             note("04    Проверка","Нажми Play. Если есть пол, по сцене можно ходить. Esc вернёт сцену к состоянию до запуска.");
-            note("05    Сборка","Сохрани сцену через Ctrl+S. Нажми Build, выбери стартовую сцену и передай всю папку готовой игры из Builds.");
+            if(currentProject && std::filesystem::is_regular_file(std::filesystem::u8path(currentProject->getScriptsDir())/"Range.lua"))note("Foundry 07","В Models включи All parts. Для правки тира открой Range.lua через Ctrl+K. В Play клавиша G поднимает мишени.");
+            note("05    Сборка","В Build выбери стартовую сцену, включи Create ZIP for sharing и нажми Build player. Передай ZIP из папки Builds.");
         }else if(helpPage==1){
             if(ImGui::BeginTable("keys",2,ImGuiTableFlags_BordersInnerH)){
                 ImGui::TableSetupColumn("key",ImGuiTableColumnFlags_WidthFixed,164*uiScale);
@@ -963,7 +984,7 @@ void EditorUI::helpDialog(){
             }
         }else{
             ImGui::Spacing();ImGui::PushFont(brandFont,26);ImGui::TextUnformatted("Flux3D");ImGui::PopFont();
-            ImGui::TextDisabled("1.0.0    /    Windows x64    /    OpenGL 3.3");
+            ImGui::TextDisabled("1.1.0    /    Windows x64    /    OpenGL 3.3");
             ImGui::Spacing();ImGui::Spacing();
             note("Разработчик","@meteor_dev");
             note("Папка проекта","File > Open project folder открывает исходные сцены, материалы и скрипты текущего проекта.");

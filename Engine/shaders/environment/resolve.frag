@@ -1,5 +1,7 @@
 #version 330 core
 in vec2 TexCoords;
+uniform sampler2D rigMotion;
+uniform bool movingRig;
 out vec4 result;
 uniform sampler2D hdr,depthMap,air,history;
 uniform mat4 invVP,previousVP;
@@ -107,6 +109,13 @@ void main() {
     vec4 last=previousVP*vec4(p,1.);
     vec2 prev=last.xy/last.w*.5+.5;
     float viewZ=1./h.w;
+    if(movingRig){
+        vec4 mv=texture(rigMotion,uv);
+        if(mv.a>0. && abs(mv.a-viewZ)<max(.004,.016*viewZ)){
+            prev=uv+mv.xy;
+            last.w=mv.z;
+        }
+    }
     if(accumulate && last.w>0. && all(greaterThan(prev,vec2(0))) && all(lessThan(prev,vec2(1)))){
         vec4 old=historyAt(prev,vec2(textureSize(history,0)));
         vec2 pixel=1./vec2(textureSize(hdr,0));

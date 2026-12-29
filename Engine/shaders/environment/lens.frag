@@ -1,5 +1,7 @@
 #version 330 core
 in vec2 TexCoords;
+uniform sampler2D rigMotion;
+uniform bool movingRig;
 out vec4 color;
 uniform sampler2D imageMap,meter,level0,level1,level2,level3,level4;
 uniform float ev,grain,ca,barrel,vignette,time;
@@ -54,6 +56,11 @@ void main(){
         vec4 old=previousFromCurrent*vec4(q*2.-1.,z*2.-1.,1.);
         vec2 shift=(old.xy/max(old.w,.0001)*.5+.5-q)*size*shutter;
         float center=texture(imageMap,q).a;
+        if(movingRig){
+            vec4 mv=texture(rigMotion,q);
+            bool joint=mv.w>0. && abs(mv.w-center)<max(.012,.065*center) && mv.z>0.;
+            if(joint) shift=mv.xy*size*shutter;
+        }
         float speed=length(shift);
         if(speed>.66 && old.w>0.) {
             vec2 path=shift*px*min(1.,.008*size.y/speed);

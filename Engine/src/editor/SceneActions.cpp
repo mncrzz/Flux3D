@@ -13,20 +13,63 @@ bool available(const fs::path& folder,const std::string& filename){
     return !filename.empty() && filename.find_first_of("\\/:*?\"<>\r\n|")==std::string::npos &&
         filename.back()!='.' && filename.back()!=' ' && !fs::exists(folder/fs::u8path(filename));
 }
-void startScene(World& w,RenderSettings& s,int preset,ProjectManager& project){
-    if(preset==2)return; // World::initialize creates the orbital example
+bool startScene(World& w,RenderSettings& s,int preset,ProjectManager& project){
+    if(preset==2)return true; // World::initialize creates the orbital example
     w.clearAllObjects();
     s.skyMode=2;s.exposure=1.f;s.volumetricEnabled=false;s.showEditorGrid=true;
     s.ssaoEnabled=true;s.ssaoIntensity=.88f;s.vignetteStrength=.115f;s.bloom=.35f;
     w.setGravity({0,-9.81f,0});w.setLightPos({-4.f,8.f,5.f});
     w.setLightColor({1.f,.94f,.845f});w.setLightIntensity(7.f);
-    if(preset!=1)return;
+    if(preset==4){
+        s.editableEnvironment=true;
+        s.planarReflections=false;
+        s.bakedLighting=false;
+        return !s.environmentFile.empty();
+    }
+    if(preset!=1 && preset!=3)return true;
     auto model=[&](const char* name,ObjectShape shape,glm::vec3 pos,glm::vec3 size,glm::vec3 albedo,float rough,float metal){
         auto* o=w.createObject(name,shape,pos,size);
         o->mesh.albedo=albedo;o->mesh.roughness=rough;o->mesh.metallic=metal;
         return o->id;
     };
     model("Studio floor",ObjectShape::Box,{0,-.08f,0},{34,.16f,34},{.41f,.418f,.43f},.63f,0);
+    if(preset==3){
+        std::error_code ec;
+        auto dir=fs::u8path(project.getScriptsDir());
+        std::string file="Game.lua";
+        for(int i=2;fs::exists(dir/file);++i)file="Game"+std::to_string(i)+".lua";
+        if(!fs::copy_file("templates/Game.lua",dir/file,fs::copy_options::none,ec))return false;
+        auto* game=w.createObject("Game",ObjectShape::Empty);
+        game->script.enabled=true;
+        game->script.scriptPath=file;
+        auto* floor=w.findByName("Studio floor");
+        floor->name="Courtyard";
+        floor->mesh.albedo={.089f,.106f,.135f};
+        floor->mesh.roughness=.38f;
+        s.showEditorGrid=false;
+        for(int side:{-1,1}){
+            const auto trim=glm::vec3(.11f,.175f,.23f);
+            model("Side wall",ObjectShape::Box,{side*8.f,1,0},{.4f,2,21},trim,.48f,.33f);
+            model("End wall",ObjectShape::Box,{0,1,side*10.4f},{16,2,.4f},trim,.48f,.33f);
+            for(int i=-2;i<=2;++i){
+                auto id=model("Light strip",ObjectShape::Box,{side*7.75f,.86f,4.f*i},
+                             {.15f,1.72f,.1f},{.9f,.55f,.15f},.33f,0);
+                auto& strip=w.findById(id)->mesh;
+                strip.emissionColor=strip.albedo;strip.emissionStrength=1.1f;
+            }
+        }
+        const glm::vec3 route[]={{2,1,4},{-2,1,2},{-5,1,-1},{-3,1,-5},{2,1,-5},{5,1,0}};
+        for(auto pos:route){
+            model("Marker",ObjectShape::Cylinder,{pos.x,.025f,pos.z},{1.4f,.05f,1.4f},{.02f,.034f,.062f},.35f,.48f);
+            auto* item=w.createObject("Pickup",ObjectShape::Sphere,pos,glm::vec3(.54f));
+            item->mesh.albedo={.04f,.46f,.95f};
+            item->mesh.emissionColor=item->mesh.albedo;
+            item->mesh.emissionStrength=1.8f;
+            item->collider.enabled=false;
+            w.rebuildPhysicsBody(*item);
+        }
+        return true;
+    }
     model("Plinth",ObjectShape::Box,{0,.3f,0},{7,.6f,2.4f},{.108f,.117f,.124f},.32f,.22f);
     auto copper=model("Copper",ObjectShape::Sphere,{-2.f,1.42f,0},glm::vec3(1.64f),{.925f,.472f,.271f},.22f,1);
     auto stone=model("Stone",ObjectShape::Sphere,{0,1.42f,0},glm::vec3(1.64f),{.765f,.76f,.725f},.275f,0);
@@ -44,6 +87,7 @@ void startScene(World& w,RenderSettings& s,int preset,ProjectManager& project){
         if(i==1)w.findById(copper)->mesh.materialGraph=file;
         if(i==3)w.findById(stone)->mesh.materialGraph=file;
     }
+    return true;
 }
 }
 bool EditorUI::createTemplate(const std::string& name,int preset){
@@ -51,7 +95,7 @@ bool EditorUI::createTemplate(const std::string& name,int preset){
     World fresh;
     if(!fresh.initialize() || !project.createProject(name))return false;
     RenderSettings settings;
-    startScene(fresh,settings,preset,project);
+    if(!startScene(fresh,settings,preset,project))return false;
     settings.assetRoot=project.getProject().rootDir+"/Assets";
     return project.saveScene("Main.fluxscene",fresh,settings);
 }
@@ -167,7 +211,10 @@ void EditorUI::sceneDialogs(World& world,RenderSystem& renderer,ProjectManager& 
         ImGui::PopID();
         if(!saveAs){
             Studio::field("Template");
-            ImGui::Combo("##base",&startingTemplate,"Empty\0Material studio\0Orbital station\0");
+            const char* templates[]={"Empty","Material studio","Orbital station","Pickup run","Empty + current model library"};
+            const auto& active=renderer.getSettings();
+            const bool availableLibrary=!create && active.editableEnvironment && !active.environmentFile.empty();
+            ImGui::Combo("##base",&startingTemplate,templates,availableLibrary?5:4);
             ImGui::PopID();
         }
         std::string file=modalInputBuf;
@@ -195,8 +242,8 @@ void EditorUI::sceneDialogs(World& world,RenderSystem& renderer,ProjectManager& 
                 RenderSettings s{};
                 if(fresh.initialize() && (!create || next.createProject(file))){
                     s.assetRoot=next.getProject().rootDir+"/Assets";
-                    startScene(fresh,s,startingTemplate,next);
-                    if(next.saveScene(create?"Main.fluxscene":file,fresh,s)){
+                    if(startingTemplate==4)s.environmentFile=renderer.getSettings().environmentFile;
+                    if(startScene(fresh,s,startingTemplate,next) && next.saveScene(create?"Main.fluxscene":file,fresh,s)){
                         world.restoreSnapshot(fresh.captureSnapshot());
                         renderer.getSettings()=s;project=std::move(next);done=true;
                         adoptScene(world,renderer,project,lua);

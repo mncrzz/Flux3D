@@ -1,5 +1,6 @@
 #pragma once
 
+#include <glm/vec3.hpp>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -15,6 +16,7 @@ class AudioEngine;
 class RenderSystem;
 class GameUISystem;
 struct CollisionEvent;
+struct SceneObject;
 
 class LuaEngine {
 public:
@@ -45,6 +47,10 @@ public:
     void setAudioEngine(AudioEngine* a) { audioRef = a; }
     void setRenderSystem(RenderSystem* r) { renderRef = r; }
     void setGameUISystem(GameUISystem* ui) { uiRef = ui; }
+    void setViewRay(glm::vec3 origin,glm::vec3 direction){viewOrigin=origin;viewDirection=direction;}
+    void setTrace(bool enable){trace=enable;}
+    bool checkComponents(const std::vector<SceneObject>&,const std::string& scriptsDir,
+                         std::string& error,std::string& file,int& line);
     void setMouseDelta(float dx, float dy) { mouseDeltaX = dx; mouseDeltaY = dy; }
     void setCurrentCursorLocked(bool locked) { currentCursorLocked = locked; }
     int consumePendingCursorLock() {
@@ -71,6 +77,7 @@ private:
     float mouseDeltaY = 0.0f;
     bool currentCursorLocked = false;
     int pendingCursorLock = -1;
+    bool trace=false;
     bool updateActive = false;
     std::vector<std::string> logLines;
     std::string pendingSceneLoad;
@@ -84,6 +91,8 @@ private:
     };
     std::unordered_map<int, ObjectScriptState> objectScripts;
 
+    glm::vec3 viewOrigin{},viewDirection{0,0,-1};
+    std::string assetPath(const char* path)const;
     void registerBindings();
     void pushSelfTable(int objectId, const std::string& name);
     static LuaEngine* getInstance(lua_State* state);

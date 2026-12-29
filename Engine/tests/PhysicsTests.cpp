@@ -29,6 +29,11 @@ struct Sandbox:World{
 void transforms(){
     Sandbox w;
     int a=w.box({0,0,0});
+    w.spawnDecal({0,.5f,0},{0,1,0},glm::vec2(.1f),{},2.f,glm::vec4(1),a);
+    w.setObjectRotation(w.findById(a),{90,0,0});
+    auto mark=w.getRenderMatrix(a)*glm::vec4(w.getDecals().front().position,1);
+    expect(near(mark.z,.5f) && near(mark.y,0),"attached decal follows the plate hinge");
+    w.setObjectRotation(w.findById(a),V(0));
     w.setObjectPosition(w.findById(a),{7,0,0});
     expect(!w.raycast({0,2,0},{0,-1,0},4).hit,"old static collider must be removed after moving");
     expect(w.raycast({7,2,0},{0,-1,0},4).objectId==a,"moved static collider is queryable without a physics tick");

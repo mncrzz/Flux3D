@@ -1,5 +1,6 @@
 #include "project/ProjectManager.h"
 #include "scene/World.h"
+#include "scripting/LuaEngine.h"
 #include "renderer/RenderSystem.h"
 #include "camera.h"
 #include <iomanip>
@@ -7,6 +8,8 @@
 #include <algorithm>
 #include <chrono>
 #include <unordered_map>
+#include <unordered_set>
+#include <iterator>
 #include <cmath>
 #include <cctype>
 #include <cstdint>
@@ -305,6 +308,39 @@ bool ProjectManager::saveText(const std::string& path,const std::string& text,bo
     fs::remove(scratch,ec);return false;
 }
 
+bool ProjectManager::importAsset(const std::string& source,AssetKind kind,std::string& destination,std::string& error)const try {
+    auto from=fs::absolute(fs::u8path(source)).lexically_normal();
+    if(!fs::is_regular_file(from))throw std::runtime_error("Select a file to import");
+    auto folder=fs::u8path(kind==AssetKind::Model?getModelsDir():
+                          kind==AssetKind::Texture?getTexturesDir():current.rootDir+"/Assets/Audio");
+    std::vector<std::string> files{from.filename().u8string()};
+    if(kind==AssetKind::Model)files=RenderSystem::modelFiles(from.u8string());
+    std::vector<fs::path> pending;
+    for(const auto& file:files){
+        auto rel=fs::u8path(file);
+        auto src=from.parent_path()/rel,dst=folder/rel;
+        if(!fs::exists(dst)){
+            pending.push_back(rel);
+            continue;
+        }
+        if(fs::equivalent(src,dst))continue;
+        std::ifstream a(src,std::ios::binary),b(dst,std::ios::binary);
+        if(!a || !b || fs::file_size(src)!=fs::file_size(dst) ||
+           !std::equal(std::istreambuf_iterator<char>(a),std::istreambuf_iterator<char>(),
+                       std::istreambuf_iterator<char>(b),std::istreambuf_iterator<char>()))
+            throw std::runtime_error("Name already in use: "+file);
+    }
+    for(const auto& rel:pending){
+        fs::create_directories((folder/rel).parent_path());
+        fs::copy_file(from.parent_path()/rel,folder/rel);
+    }
+    destination=(folder/from.filename()).generic_u8string();
+    return true;
+}catch(const std::exception& e){
+    error=e.what();
+    return false;
+}
+
 bool ProjectManager::createNewScript(const std::string& fileName, const std::string& content) {
     if(!validLeaf(fileName) || fs::u8path(fileName).extension()!=".lua")return false;
     auto body=content.empty()?"function onStart(self)\nend\n\nfunction onUpdate(self, dt)\nend\n":content;
@@ -577,6 +613,7 @@ bool ProjectManager::saveScene(const std::string& sceneName, const World& world,
     if (!s.environmentFile.empty()) {
         out << "environment=" << s.environmentFile << "\n";
         out << "editableEnvironment=" << s.editableEnvironment << "\n";
+        out << "bakedLighting=" << s.bakedLighting << "\n";
         out << "planarReflections=" << s.planarReflections << "\n";
         out << "bodyLens=" << s.bodyLens << "\n";
         out << "flashlight=" << s.flashlight << "\n";
@@ -862,14 +899,12 @@ SceneObject* ProjectManager::instantiatePrefab(const std::string& prefabPath, Wo
     return world.insertSubtree(std::move(loaded),0,false);
 }
 
-bool ProjectManager::loadScene(const std::string& sceneName, World& world, RenderSettings& settings) {
+bool ProjectManager::readScene(const std::string& sceneName,WorldSnapshot& data,RenderSettings& s)const {
     if(!validLeaf(sceneName))return false;
     std::string path = getScenesDir() + "/" + sceneName;
     std::ifstream in(fs::u8path(path), std::ios::binary);
     if (!in.is_open()) return false;
 
-    WorldSnapshot data;
-    RenderSettings s{};
     s.assetRoot = current.rootDir + "/Assets";
 
     enum Section { NONE, SETTINGS, OBJECT } sec = NONE;
@@ -923,6 +958,7 @@ bool ProjectManager::loadScene(const std::string& sceneName, World& world, Rende
         if (sec == SETTINGS) {
             if (k == "environment") s.environmentFile = v;
             else if (k == "editableEnvironment") s.editableEnvironment = (v == "1");
+            else if (k == "bakedLighting") s.bakedLighting = (v == "1");
             else if (k == "planarReflections") s.planarReflections = (v == "1");
             else if (k == "bodyLens") s.bodyLens = (v == "1");
             else if (k == "flashlight") s.flashlight = (v == "1");
@@ -995,11 +1031,75 @@ bool ProjectManager::loadScene(const std::string& sceneName, World& world, Rende
             next=parent->second;
         }
     }
+    return true;
+}
+
+bool ProjectManager::loadScene(const std::string& sceneName, World& world, RenderSettings& settings) {
+    WorldSnapshot data;
+    RenderSettings s{};
+    if(!readScene(sceneName,data,s))return false;
     current.activeScene=sceneName;
     settings=std::move(s);
     world.restoreSnapshot(data);
     return true;
 }
+
+BuildSettings ProjectManager::loadBuildSettings()const {
+    BuildSettings cfg;
+    std::ifstream in(fs::u8path(current.rootDir)/"Settings"/"build.fluxcfg",std::ios::binary);
+    if(!(in>>std::quoted(cfg.gameTitle)>>std::quoted(cfg.version)>>std::quoted(cfg.author)
+         >>std::quoted(cfg.startupScene)>>std::quoted(cfg.iconPath)
+         >>cfg.width>>cfg.height>>cfg.fullscreen>>cfg.makeZip) ||
+       !validLeaf(cfg.gameTitle) || cfg.width<320 || cfg.height<240 || cfg.width>8192 || cfg.height>8192){
+        cfg=BuildSettings{};
+        cfg.gameTitle=current.name;
+        cfg.startupScene=current.activeScene;
+    }
+    if(!validLeaf(cfg.startupScene) || !fs::is_regular_file(fs::u8path(getScenesDir())/fs::u8path(cfg.startupScene)))
+        cfg.startupScene=current.activeScene;
+    return cfg;
+}
+
+bool ProjectManager::saveBuildSettings(const BuildSettings& cfg)const {
+    std::ostringstream data;
+    data<<std::quoted(cfg.gameTitle)<<'\n'<<std::quoted(cfg.version)<<'\n'<<std::quoted(cfg.author)<<'\n'
+        <<std::quoted(cfg.startupScene)<<'\n'<<std::quoted(cfg.iconPath)<<'\n'
+        <<cfg.width<<' '<<cfg.height<<' '<<cfg.fullscreen<<' '<<cfg.makeZip<<'\n';
+    return saveText(current.rootDir+"/Settings/build.fluxcfg",data.str());
+}
+
+#ifdef _WIN32
+static bool archiveGame(const fs::path& folder,const fs::path& scratch){
+    wchar_t system[MAX_PATH]{};
+    auto length=GetSystemDirectoryW(system,MAX_PATH);
+    if(!length || length>=MAX_PATH)return false;
+    auto tool=fs::path(system)/L"tar.exe";
+    auto work=fs::absolute(folder.parent_path());
+    const auto temp=work/scratch.filename();
+    // Windows tar defaults to the current ANSI code page for ZIP filenames.
+    std::wstring cmd=L"tar.exe -a -cf \""+temp.filename().wstring()+
+        L"\" --options zip:hdrcharset=UTF-8 -- \""+folder.filename().wstring()+L"\"";
+    STARTUPINFOW startup{};
+    startup.cb=sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if(!CreateProcessW(tool.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
+                       work.c_str(),&startup,&process))return false;
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess,INFINITE);
+    DWORD code=1;
+    GetExitCodeProcess(process.hProcess,&code);
+    CloseHandle(process.hProcess);
+    std::error_code ec;
+    if(!code){
+        auto archive=folder;
+        archive+=".zip";
+        fs::rename(temp,archive,ec);
+        if(!ec)return true;
+    }
+    fs::remove(temp,ec);
+    return false;
+}
+#endif
 
 bool ProjectManager::buildProject(const World& world, const RenderSettings& settings, const BuildSettings& buildCfg,
                                   std::string& outBuildExePath, std::string& outLog) {
@@ -1019,14 +1119,30 @@ bool ProjectManager::publish(const BuildSettings& buildCfg,std::string& outBuild
     if(!validLeaf(safeName) || !validLeaf(sceneToBoot)){
         outLog="Use a game title and a scene name without path separators";return false;
     }
+    if(buildCfg.version.find_first_of("\r\n")!=std::string::npos ||
+       buildCfg.author.find_first_of("\r\n")!=std::string::npos){
+        outLog="Version and author must be single lines";return false;
+    }
     auto root=fs::u8path(current.rootDir);
     auto dir=fs::u8path(getBuildsDir());
     if(!fs::is_regular_file(root/"Assets"/"Scenes"/fs::u8path(sceneToBoot))){
         outLog="The startup scene is missing";return false;
     }
+    WorldSnapshot startup;
+    RenderSettings sceneSettings;
+    if(!readScene(sceneToBoot,startup,sceneSettings)){
+        outLog="Cannot read "+sceneToBoot+". Open and repair the startup scene before building";
+        return false;
+    }
+    LuaEngine checker;
+    if(!checker.initialize(nullptr,nullptr)){outLog="Cannot initialize the Lua compiler";return false;}
+    std::string script;
+    int line=0;
+    if(!checker.checkComponents(startup.objects,getScriptsDir(),outLog,script,line))return false;
     fs::create_directories(dir);
     auto target=dir/fs::u8path(safeName);
-    for(int n=2;fs::exists(target);n++)target=dir/fs::u8path(safeName+" ("+std::to_string(n)+")");
+    for(int n=2;fs::exists(target) || fs::exists(fs::u8path(target.u8string()+".zip"));++n)
+        target=dir/fs::u8path(safeName+" ("+std::to_string(n)+")");
     auto staging=dir/fs::u8path(".publishing-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     auto relative=fs::path("Projects")/root.filename();
     struct File {fs::path from,to;uintmax_t size;};
@@ -1071,7 +1187,47 @@ bool ProjectManager::publish(const BuildSettings& buildCfg,std::string& outBuild
         visit({});
     };
     tree("shaders","shaders");
-    for(auto optional:{"models","textures","sounds"})if(fs::is_directory(optional))tree(optional,optional);
+    if(fs::is_directory("sounds"))tree("sounds","sounds");
+    auto assets=fs::absolute(root/"Assets").lexically_normal();
+    std::unordered_set<std::string> seen;
+    auto check=[&](const std::string& value,const std::string& object){
+        if(value.empty() || !seen.insert(value).second)return;
+        auto file=fs::u8path(value).lexically_normal();
+        if(!fs::is_regular_file(file))throw std::runtime_error(object+": missing "+value);
+        auto rel=fs::absolute(file).lexically_normal().lexically_relative(assets);
+        if(!rel.empty() && *rel.begin()!="..")return;
+        if(*file.begin()=="sounds")return;
+        if(*file.begin()=="textures"){
+            add(file,file);
+            return;
+        }
+        throw std::runtime_error(object+": import "+value+" into Assets before building");
+    };
+    if(!sceneSettings.environmentFile.empty()){
+        auto env=assets/fs::u8path(sceneSettings.environmentFile);
+        check(env.u8string(),sceneToBoot);
+        if(sceneSettings.editableEnvironment)check(env.replace_extension(".fparts").u8string(),sceneToBoot);
+        for(auto name:{"day.hdr","signs.png"})check((env.parent_path()/name).u8string(),sceneToBoot);
+        if(fs::exists(env.parent_path()/"Range.frig"))check((env.parent_path()/"Armory.frig").u8string(),sceneToBoot);
+    }
+    if(sceneSettings.skyMode==1 && sceneSettings.skyboxFolder=="textures/skybox")
+        tree("textures/skybox","textures/skybox");
+    std::unordered_set<std::string> models;
+    for(const auto& item:startup.objects){
+        const auto& mesh=item.mesh;
+        if(mesh.enabled && mesh.shape==ObjectShape::CustomModel){
+            if(mesh.modelPath.empty())throw std::runtime_error(item.name+": choose a model");
+            check(mesh.modelPath,item.name);
+            if(models.insert(mesh.modelPath).second)RenderSystem::modelFiles(mesh.modelPath);
+        }
+        if(mesh.enabled && !mesh.materialGraph.empty())
+            check((assets/"Materials"/fs::u8path(mesh.materialGraph)).u8string(),item.name);
+        if(mesh.enabled)for(auto* path:{&mesh.texturePath,&mesh.normalMapPath,&mesh.roughnessMapPath})
+            check(*path,item.name);
+        if(item.audio.enabled)check(item.audio.clipPath,item.name);
+        if(item.ui.enabled)check(item.ui.texturePath,item.name);
+        if(item.particles.enabled)check(item.particles.texturePath,item.name);
+    }
     add(root/"project.fluxproj",relative/"project.fluxproj");
     tree(root/"Assets",relative/"Assets");
     if(fs::is_directory(root/"Settings"))for(auto& file:fs::directory_iterator(root/"Settings")){
@@ -1092,7 +1248,7 @@ bool ProjectManager::publish(const BuildSettings& buildCfg,std::string& outBuild
         fs::copy_file(file.from,dest);
         if(fs::file_size(dest)!=file.size)throw std::runtime_error("File changed during build: "+file.to.u8string());
         copied+=file.size;
-        if(progress)progress(.98f*float(double(copied)/std::max(1.,double(bytes))));
+        if(progress)progress((buildCfg.makeZip?.6f:.98f)*float(double(copied)/std::max(1.,double(bytes))));
     }
     std::error_code ec;
     auto buildDir=staging.u8string();
@@ -1140,6 +1296,18 @@ bool ProjectManager::publish(const BuildSettings& buildCfg,std::string& outBuild
     temp.published=true;
     outBuildExePath=(target/gameName).u8string();
     outLog="Built "+outBuildExePath+" ("+std::to_string(files.size()+1)+" files)"+iconWarn;
+    if(buildCfg.makeZip){
+        if(progress)progress(.65f);
+#ifdef _WIN32
+        if(archiveGame(target,fs::u8path(staging.filename().u8string()+".zip"))){
+            outLog="ZIP ready: "+target.u8string()+".zip"+iconWarn;
+        }else
+#endif
+        {
+            outLog+=". Could not create ZIP. Share the complete game folder or check Windows tar.exe and free space";
+            return false;
+        }
+    }
     if(progress)progress(1.f);
     return true;
 }catch(const std::exception& e){

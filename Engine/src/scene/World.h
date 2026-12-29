@@ -22,6 +22,7 @@ class AudioEngine;
 class PieceLibrary;
 
 struct DecalInstance {
+    int owner = 0;
     glm::vec3 position = glm::vec3(0.0f);
     glm::vec3 normal = glm::vec3(0.0f, 1.0f, 0.0f);
     glm::vec2 size = glm::vec2(0.4f, 0.4f);
@@ -534,7 +535,8 @@ public:
     AudioEngine* getAudioEngine() const { return audioEngineRef; }
 
     void spawnDecal(const glm::vec3& pos, const glm::vec3& normal, const glm::vec2& size = glm::vec2(0.4f),
-                    const std::string& texturePath = "", float lifetime = 25.0f, const glm::vec4& color = glm::vec4(1.0f));
+                    const std::string& texturePath = "", float lifetime = 25.0f, const glm::vec4& color = glm::vec4(1.0f),
+                    int owner = 0);
     const std::vector<DecalInstance>& getDecals() const { return decals; }
     void clearDecals() { decals.clear(); }
     void updateDecals(float dt);

@@ -38,8 +38,9 @@ int runFlux(int argc,char** argv) try {
     // reads only saved assets and never writes to the source scene.
     if(argc>=3 && std::string(argv[1])=="--new-project"){
         std::string preset=argc>3?argv[3]:"empty";
-        if(preset!="empty" && preset!="studio" && preset!="orbit")throw std::runtime_error("Choose empty, studio or orbit");
-        bool ok=Flux::EditorUI::createTemplate(argv[2],preset=="studio"?1:preset=="orbit"?2:0);
+        if(preset!="empty" && preset!="studio" && preset!="orbit" && preset!="game")
+            throw std::runtime_error("Choose empty, studio, orbit or game");
+        bool ok=Flux::EditorUI::createTemplate(argv[2],preset=="studio"?1:preset=="orbit"?2:preset=="game"?3:0);
         std::cout<<(ok?"Created ":"Project exists or cannot be created ")<<argv[2]<<std::endl;
         return ok?0:1;
     }
@@ -47,8 +48,11 @@ int runFlux(int argc,char** argv) try {
         Flux::ProjectManager project;
         if(!project.openProject(fromUser(argv[2])))throw std::runtime_error("Cannot open project");
         Flux::BuildSettings cfg;
-        cfg.gameTitle=argc>=4?argv[3]:project.getProject().name;
-        cfg.startupScene=argc>=5?argv[4]:project.getProject().activeScene;
+        cfg.makeZip=argc>3 && std::string(argv[argc-1])=="--zip";
+        const int paths=argc-int(cfg.makeZip);
+        if(paths>5)throw std::runtime_error("Usage: --build-project folder [title] [scene] [--zip]");
+        cfg.gameTitle=paths>=4?argv[3]:project.getProject().name;
+        cfg.startupScene=paths>=5?argv[4]:project.getProject().activeScene;
         std::string exe,log;
         bool ok=project.publish(cfg,exe,log);
         std::cout<<log<<std::endl;

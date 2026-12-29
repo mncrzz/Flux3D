@@ -928,13 +928,21 @@ void World::applyForceFields(float fixedStep) {
 }
 
 void World::spawnDecal(const glm::vec3& pos, const glm::vec3& normal, const glm::vec2& size,
-                       const std::string& texturePath, float lifetime, const glm::vec4& color) {
+                       const std::string& texturePath, float lifetime, const glm::vec4& color, int owner) {
     if (decals.size() >= 250) {
         decals.erase(decals.begin());
     }
     DecalInstance d;
     d.position = pos;
     d.normal = (glm::dot(normal, normal) > 0.0001f) ? glm::normalize(normal) : glm::vec3(0, 1, 0);
+    if (owner && findById(owner)) {
+        const auto model = getWorldMatrix(owner);
+        if (std::abs(glm::determinant(glm::mat3(model))) > 1.e-10f) {
+            d.owner = owner;
+            d.position = glm::vec3(glm::inverse(model) * glm::vec4(pos, 1));
+            d.normal = glm::transpose(glm::mat3(model)) * d.normal;
+        }
+    }
     d.size = size;
     d.texturePath = texturePath;
     d.lifetime = lifetime;
@@ -946,7 +954,7 @@ void World::spawnDecal(const glm::vec3& pos, const glm::vec3& normal, const glm:
 void World::updateDecals(float dt) {
     for (auto it = decals.begin(); it != decals.end();) {
         it->lifetime -= dt;
-        if (it->lifetime <= 0.0f) {
+        if (it->lifetime <= 0.0f || (it->owner && !findById(it->owner))) {
             it = decals.erase(it);
         } else {
             ++it;

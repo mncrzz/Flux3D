@@ -2,6 +2,8 @@
 #include "core/AssetQueue.h"
 #include <glad/glad.h>
 #include <assimp/Importer.hpp>
+#include <assimp/DefaultIOSystem.h>
+#include <algorithm>
 #include <assimp/scene.h>
 #include <assimp/postprocess.h>
 #include "stb_image.h"
@@ -10,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <string_view>
 #include <unordered_map>
 
 namespace fs=std::filesystem;
@@ -23,6 +26,7 @@ struct Primitive {
     std::vector<float> vertices;
     ModelMeshData raw;
     std::string diffuse;
+    glm::vec3 tint{1.f};
 };
 struct MeshSource {
     std::vector<Primitive> pieces;
@@ -47,8 +51,20 @@ Pixels loadImage(const std::string& path,bool flip=true){
     if(!stream.read(reinterpret_cast<char*>(bytes.data()),size))return {};
     return decodePixels(bytes.data(),static_cast<int>(size),flip);
 }
-MeshSource loadModel(const std::string& path){
+// Assimp resolves OBJ material libraries and glTF buffers through its IOSystem.
+// Record the files it actually opened instead of copying every sibling on disk.
+struct ModelFiles final : Assimp::DefaultIOSystem {
+    std::vector<std::string>& paths;
+    explicit ModelFiles(std::vector<std::string>& output):paths(output){}
+    Assimp::IOStream* Open(const char* path,const char* mode)override{
+        auto* stream=DefaultIOSystem::Open(path,mode);
+        if(stream)paths.emplace_back(path);
+        return stream;
+    }
+};
+MeshSource loadModel(const std::string& path,std::vector<std::string>* files=nullptr){
     Assimp::Importer reader;
+    if(files)reader.SetIOHandler(new ModelFiles(*files));
     // Bake the node transforms for the engine's static meshes. Each job has
     // its own Assimp importer and thread-local image conversion settings.
     const auto* scene=reader.ReadFile(path,aiProcess_Triangulate|aiProcess_GenSmoothNormals|
@@ -79,6 +95,12 @@ MeshSource loadModel(const std::string& path){
         if(part.raw.indices.empty())continue;
         if(mesh->mMaterialIndex<scene->mNumMaterials){
             auto* mat=scene->mMaterials[mesh->mMaterialIndex];
+            aiColor3D diffuse;
+            aiString name;
+            mat->Get(AI_MATKEY_NAME,name);
+            if(std::string_view(name.C_Str())!=AI_DEFAULT_MATERIAL_NAME &&
+               mat->Get(AI_MATKEY_COLOR_DIFFUSE,diffuse)==AI_SUCCESS)
+                part.tint={diffuse.r,diffuse.g,diffuse.b};
             aiString file;
             if(mat->GetTexture(aiTextureType_BASE_COLOR,0,&file)==AI_SUCCESS ||
                mat->GetTexture(aiTextureType_DIFFUSE,0,&file)==AI_SUCCESS){
@@ -102,8 +124,12 @@ MeshSource loadModel(const std::string& path){
                         }
                     }
                 }else{
-                    part.diffuse=(dir/fs::u8path(file.C_Str())).lexically_normal().generic_u8string();
-                    if(!src.maps.count(part.diffuse))src.maps[part.diffuse]=loadImage(part.diffuse);
+                    const auto tex=fs::u8path(file.C_Str());
+                    part.diffuse=(dir/tex).lexically_normal().generic_u8string();
+                    if(files){
+                        if(tex.has_root_path())throw std::runtime_error("Use relative texture paths in "+path);
+                        files->push_back(part.diffuse);
+                    }else if(!src.maps.count(part.diffuse))src.maps[part.diffuse]=loadImage(part.diffuse);
                 }
             }
         }
@@ -132,6 +158,22 @@ public:
     std::unordered_map<std::string,std::future<Pixels>> images;
     std::unordered_map<std::string,std::future<MeshSource>> meshes;
 };
+std::vector<std::string> RenderSystem::modelFiles(const std::string& path){
+    const auto source=fs::absolute(fs::u8path(path)).lexically_normal();
+    std::vector<std::string> files;
+    if(loadModel(source.u8string(),&files).pieces.empty())
+        throw std::runtime_error("No triangles in "+path);
+    for(auto& file:files){
+        auto full=fs::absolute(fs::u8path(file)).lexically_normal();
+        auto rel=full.lexically_relative(source.parent_path());
+        if(rel.empty() || *rel.begin()==".." || !fs::is_regular_file(full))
+            throw std::runtime_error("Keep all model files under "+source.parent_path().u8string()+": "+file);
+        file=rel.generic_u8string();
+    }
+    std::sort(files.begin(),files.end());
+    files.erase(std::unique(files.begin(),files.end()),files.end());
+    return files;
+}
 size_t RenderSystem::pendingAssets()const{
     return imports?imports->images.size()+imports->meshes.size():0;
 }
@@ -212,6 +254,7 @@ const ModelAsset* RenderSystem::getOrLoadModel(const std::string& path,bool wait
                                   reinterpret_cast<const void*>(size_t(i*3)*sizeof(float)));
         }
         glBindVertexArray(0);
+        mb.tint=piece.tint;
         if(!piece.diffuse.empty())mb.diffuseTex=textureCache.at(piece.diffuse);
         asset.rawMeshes.push_back(std::move(piece.raw));
     }

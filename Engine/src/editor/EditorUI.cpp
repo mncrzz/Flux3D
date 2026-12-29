@@ -281,7 +281,8 @@ void EditorUI::renderTexturePicker(const char* label, std::string& path, Project
     ImGui::SameLine(0,5);
     if(ImGui::Button("...",{34,0})){
         auto picked=browseFileDialog(L"Images\0*.png;*.jpg;*.jpeg;*.tga;*.bmp\0All Files\0*.*\0",L"Select texture");
-        if(!picked.empty())path=picked;
+        std::string error;
+        if(!picked.empty() && !project.importAsset(picked,ProjectManager::AssetKind::Texture,path,error))notice(error);
     }
     ImGui::SetItemTooltip("Browse for a texture");
     ImGui::PopID();
@@ -475,12 +476,7 @@ void EditorUI::renderMenuBar(World& world, RenderSystem& renderer, LuaEngine& lu
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Build game")) {
-                std::strncpy(buildTitleBuf, project.getProject().name.c_str(), sizeof(buildTitleBuf) - 1);
-                buildSettings.startupScene = project.getProject().activeScene;
-                if (buildIconBuf[0] == '\0' && fs::exists(fs::u8path("textures/icon.ico"))) {
-                    std::strncpy(buildIconBuf, "textures/icon.ico", sizeof(buildIconBuf) - 1);
-                }
-                openBuildModal = true;
+                buildDialog(project);
             }
             ImGui::EndMenu();
         }
@@ -1010,6 +1006,10 @@ void EditorUI::placePiece(World& world, RenderSystem& renderer, int key, glm::ve
         if(hit.hit) p=hit.point+hit.normal*(.04f+.5f*glm::dot(glm::abs(hit.normal),dims));
         auto support=lib.trace(p+glm::vec3(0,.15f,0),{0,-1,0},24,true);
         if(support.hit) p.y=support.point.y;
+        else if(!hit.hit){
+            if(drop && dir.y<-.01f && origin.y>0) p=origin+dir*std::min(90.f,-origin.y/dir.y);
+            p.y=0.f;
+        }
     }
     pushUndo(world);
     if(auto* obj=lib.spawn(world,key,p)){
@@ -1026,18 +1026,46 @@ void EditorUI::renderPalette(World& world,RenderSystem& renderer,Camera& camera)
     auto& lib=env->library();
     static ImGuiTextFilter query;
     float width=ImGui::GetContentRegionAvail().x;
-    Studio::filter("##ObjectLibrary","Search models",query,std::min(width,208*uiScale));
-    int total=0;
-    for(int key:lib.palette())if(query.PassFilter(lib.get(key)->label))++total;
-    if(width>360*uiScale){
-        ImGui::SameLine(0,16);ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%d models",total);
+    Studio::filter("##ObjectLibrary",allParts?"Search parts or categories":"Search models",query,
+                   std::clamp(width-130*uiScale,84*uiScale,208*uiScale));
+    if(width>230*uiScale)ImGui::SameLine(0,12);
+    Studio::toggle("All parts",&allParts);
+    matchingParts.clear();
+    if(allParts){
+        placedParts.assign(lib.size()+1,0);
+        for(const auto& item:world.getObjects())
+            if(item.mesh.shape==ObjectShape::SetPiece && lib.get(item.mesh.part))placedParts[item.mesh.part]=item.id;
+        missingParts.clear();
+        for(int key=1;key<=int(lib.size());++key){
+            auto& part=*lib.get(key);
+            if(query.IsActive() && !query.PassFilter(part.label) && !query.PassFilter(part.category))continue;
+            matchingParts.push_back(key);
+            if(!placedParts[key])missingParts.push_back(key);
+        }
+        if(!missingParts.empty()){
+            if(width>480*uiScale)ImGui::SameLine(0,12);
+            const auto title="Add missing ("+std::to_string(missingParts.size())+")";
+            if(ImGui::Button(title.c_str())){
+                pushUndo(world);
+                if(auto* group=lib.addGroup(world,missingParts)){
+                    choose(group->id);
+                    notice("Added "+std::to_string(missingParts.size())+" parts");
+                }
+            }
+            ImGui::SetItemTooltip("Add missing search results at source positions, grouped by category");
+        }
+    }else{
+        for(int key:lib.palette())if(query.PassFilter(lib.get(key)->label))matchingParts.push_back(key);
     }
-    if(width>740*uiScale){
+    if(width>(allParts && !missingParts.empty()?640:445)*uiScale){
+        ImGui::SameLine(0,16);ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%d %s",int(matchingParts.size()),allParts?"parts":"models");
+    }
+    if(width>(allParts && missingParts.empty()?780:1010)*uiScale){
         ImGui::SameLine(0,16);
         ImGui::TextDisabled("Drag into the scene or double-click to add");
     }
-    if(width>520*uiScale){
+    if(!allParts && width>640*uiScale){
         ImGui::SameLine(ImGui::GetCursorStartPos().x+width-180*uiScale);
         ImGui::TextDisabled("Size");ImGui::SameLine();
         ImGui::SetNextItemWidth(-1);
@@ -1050,13 +1078,60 @@ void EditorUI::renderPalette(World& world,RenderSystem& renderer,Camera& camera)
     const int columns=std::max(1,int((ImGui::GetContentRegionAvail().x+gap)/(modelSize*uiScale+gap)));
     const float size=std::floor((ImGui::GetContentRegionAvail().x+gap)/columns-gap);
     int item=0;
-    if(!total){
+    if(matchingParts.empty()){
         ImGui::TextDisabled("No models match this search");
         if(ImGui::Button("Clear search"))query.Clear();
-    }
-    for(int key:lib.palette()){
+    }else if(allParts){
+        const auto flags=ImGuiTableFlags_RowBg|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp;
+        if(ImGui::BeginTable("Parts",5,flags)){
+            ImGui::TableSetupColumn("ID",ImGuiTableColumnFlags_WidthFixed,46*uiScale);
+            ImGui::TableSetupColumn("Part",ImGuiTableColumnFlags_WidthStretch,1.5f);
+            ImGui::TableSetupColumn("Category",ImGuiTableColumnFlags_WidthStretch,1.f);
+            ImGui::TableSetupColumn("Size (m)",ImGuiTableColumnFlags_WidthFixed,155*uiScale);
+            ImGui::TableSetupColumn("Placement",ImGuiTableColumnFlags_WidthFixed,92*uiScale);
+            ImGui::TableHeadersRow();
+            ImGuiListClipper clip;
+            clip.Begin(int(matchingParts.size()));
+            while(clip.Step())for(int i=clip.DisplayStart;i<clip.DisplayEnd;++i){
+                const int key=matchingParts[i];
+                auto& part=*lib.get(key);
+                ImGui::PushID(key);
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextDisabled("%d",key);
+                ImGui::TableSetColumnIndex(1);
+                if(ImGui::Selectable(part.label,focusedAsset==key,ImGuiSelectableFlags_AllowDoubleClick)){
+                    focusedAsset=key;
+                    if(ImGui::IsMouseDoubleClicked(0))placePiece(world,renderer,key,camera.Position,camera.Front,false);
+                }
+                if(ImGui::BeginDragDropSource()){
+                    ImGui::SetDragDropPayload("FLUX_PIECE",&key,sizeof(key));
+                    ImGui::TextUnformatted(part.label);
+                    ImGui::EndDragDropSource();
+                }
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextDisabled("%s",part.category);
+                ImGui::TableSetColumnIndex(3);
+                const auto bounds=part.upper-part.lower;
+                ImGui::Text("%.2f × %.2f × %.2f",bounds.x,bounds.y,bounds.z);
+                ImGui::TableSetColumnIndex(4);
+                const int placed=placedParts[key];
+                if(ImGui::SmallButton(placed?"Locate":"At source")){
+                    if(placed)choose(placed);
+                    else{
+                        pushUndo(world);
+                        auto base=part.center();base.y=part.lower.y;
+                        if(auto* obj=lib.spawn(world,key,base))choose(obj->id);
+                    }
+                    pendingFocus=true;
+                }
+                ImGui::SetItemTooltip("%s",placed?"Select and frame the instance":"Add at the original position");
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }else for(int key:matchingParts){
         auto& info=*lib.get(key);
-        if(!query.PassFilter(info.label)) continue;
         if(item++%columns) ImGui::SameLine();
         ImGui::PushID(key);
         ImGui::BeginGroup();
@@ -1160,12 +1235,20 @@ void EditorUI::renderSceneViewport(World& world, RenderSystem& renderer, Camera&
                 }
                 if(const auto* payload=ImGui::AcceptDragDropPayload("FLUX_PIECE"))
                     placePiece(world,renderer,*static_cast<const int*>(payload->Data),camera.Position,pointerDir(),true);
+                auto dropPosition=[&](){
+                    auto ray=pointerDir();
+                    auto hit=pickVisible(world,renderer,camera.Position,ray);
+                    if(hit.hit)return hit.point;
+                    float distance=ray.y<-.01f && camera.Position.y>0 ?
+                        std::min(-camera.Position.y/ray.y,90.f):4.5f;
+                    return camera.Position+ray*distance;
+                };
                 if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("FLUX_ASSET_MODEL")) {
                     std::string mdlPath(static_cast<const char*>(payload->Data));
                     pushUndo(world);
                     std::string objName = fs::u8path(mdlPath).stem().u8string();
                     auto* o = world.createObject(objName.empty() ? "Model" : objName, ObjectShape::CustomModel,
-                        camera.Position + camera.Front * 4.5f, glm::vec3(1.0f));
+                        dropPosition(), glm::vec3(1.0f));
                     o->mesh.modelPath = mdlPath;
                     world.rebuildPhysicsBody(*o);
                     o->mesh.albedo = glm::vec3(1.0f);
@@ -1176,7 +1259,7 @@ void EditorUI::renderSceneViewport(World& world, RenderSystem& renderer, Camera&
                     std::string pPath(static_cast<const char*>(payload->Data));
                     pushUndo(world);
                     if (currentProject) {
-                        auto* o = currentProject->instantiatePrefab(pPath, world, camera.Position + camera.Front * 4.5f);
+                        auto* o = currentProject->instantiatePrefab(pPath, world, dropPosition());
                         if (o) {
                             selectionType = HierarchySelection::SceneObject;
                             selectedObjectId = o->id;
@@ -1390,6 +1473,11 @@ void EditorUI::renderInspector(World& world, RenderSystem& renderer, LuaEngine& 
     ImGui::End();
 }
 
+static bool modelFile(const std::string& path){
+    auto ext=toLowerUtf8(fs::u8path(path).extension().u8string());
+    return ext==".obj"||ext==".fbx"||ext==".glb"||ext==".gltf"||ext==".dae"||ext==".3ds";
+}
+
 void EditorUI::sceneProperties(World& world,RenderSystem& renderer,LuaEngine& lua,ProjectManager& project){
     if(jumpFlash>0 && jumpGroup=="Object" && jumpFlash>=.99f)ImGui::SetScrollY(0);
     RenderSettings& s = renderer.getSettings();
@@ -1497,7 +1585,7 @@ void EditorUI::sceneProperties(World& world,RenderSystem& renderer,LuaEngine& lu
             if (obj->mesh.shape==ObjectShape::SetPiece && renderer.getEnvironment()) {
                 const auto& lib=renderer.getEnvironment()->library();
                 if(auto* piece=lib.get(obj->mesh.part);piece && Studio::group("PBR mesh")){
-                    ImGui::TextWrapped("%s  /  %s",piece->category,piece->label);
+                    ImGui::TextWrapped("%s  /  %s  ·  #%d",piece->category,piece->label,obj->mesh.part);
                     auto extent=(piece->upper-piece->lower)*obj->scale;
                     ImGui::TextDisabled("%.2f x %.2f x %.2f m",extent.x,extent.y,extent.z);
                     bool rebuild=Studio::flag("Visible",obj->mesh.enabled);
@@ -1518,10 +1606,39 @@ void EditorUI::sceneProperties(World& world,RenderSystem& renderer,LuaEngine& lu
                     }
                     ImGui::SameLine();
                     if(ImGui::Button("Restore pose")){
-                        
                         world.setObjectScale(obj,glm::vec3(1));
                         world.setObjectRotation(obj,glm::vec3(0));
                         world.setObjectPosition(obj,piece->center());
+                    }
+                    if(ImGui::Button("Export OBJ")){
+                        std::ostringstream data;
+                        auto name="Part_"+std::to_string(obj->mesh.part)+".obj";
+                        auto path=project.getModelsDir()+"/"+name;
+                        if(fs::exists(fs::u8path(path)))notice("Already in Models: "+name);
+                        else if(lib.writeObj(obj->mesh.part,data) && project.saveText(path,data.str(),false))
+                            notice("Saved Models/"+name);
+                        else notice("Could not export "+name);
+                    }
+                    ImGui::SetItemTooltip("Save the mesh with local coordinates, normals and UVs to Assets/Models");
+                    ImGui::SameLine();
+                    if(ImGui::Button("Replace mesh"))ImGui::OpenPopup("Choose model");
+                    if(ImGui::BeginPopup("Choose model")){
+                        ImGui::TextDisabled("Project models");
+                        for(const auto& file:project.listAssets("Models")){
+                            if(!modelFile(file) || !ImGui::Selectable(file.c_str()))continue;
+                            auto path=project.getModelsDir()+"/"+file;
+                            if(!renderer.getOrLoadModel(path)){notice("Cannot open "+file);break;}
+                            obj->mesh.shape=ObjectShape::CustomModel;
+                            obj->mesh.modelPath=path;
+                            obj->mesh.part=0;
+                            if(!obj->collider.enabled && obj->mesh.libraryCollision){
+                                obj->collider.enabled=true;
+                                obj->collider.shape=ColliderShape::Mesh;
+                            }
+                            world.rebuildPhysicsBody(*obj);
+                            break;
+                        }
+                        ImGui::EndPopup();
                     }
                 }
             }else if(obj->mesh.enabled && Studio::group("Mesh renderer")){
@@ -1536,21 +1653,24 @@ void EditorUI::sceneProperties(World& world,RenderSystem& renderer,LuaEngine& lu
                 ImGui::PopID();
                 if(mesh.shape==ObjectShape::CustomModel){
                     Studio::field("Model");
+                    const auto previous=mesh.modelPath;
                     auto shortName=fs::u8path(mesh.modelPath).filename().u8string();
                     if(ImGui::BeginCombo("##path",shortName.empty()?"Choose model":shortName.c_str())){
                         if(ImGui::Selectable("Browse...")){
                             auto path=browseFileDialog(L"3D models\0*.obj;*.fbx;*.gltf;*.glb;*.dae;*.3ds\0All Files\0*.*\0",L"Select model");
-                            if(!path.empty())mesh.modelPath=path;
+                            std::string error;
+                            if(!path.empty() && !project.importAsset(path,ProjectManager::AssetKind::Model,mesh.modelPath,error))notice(error);
                         }
                         if(ImGui::Selectable("None",mesh.modelPath.empty()))mesh.modelPath.clear();
                         for(auto& asset:project.listAssets("Models"))
-                            if(ImGui::Selectable(asset.c_str(),shortName==asset))mesh.modelPath=project.getModelsDir()+"/"+asset;
+                            if(modelFile(asset) && ImGui::Selectable(asset.c_str(),shortName==asset))mesh.modelPath=project.getModelsDir()+"/"+asset;
                         ImGui::EndCombo();
                     }
                     if(ImGui::BeginDragDropTarget()){
                         if(auto* p=ImGui::AcceptDragDropPayload("FLUX_ASSET_MODEL"))mesh.modelPath=static_cast<const char*>(p->Data);
                         ImGui::EndDragDropTarget();
                     }
+                    if(previous!=mesh.modelPath)world.rebuildPhysicsBody(*obj);
                     ImGui::PopID();
                 }
                 Studio::flag("Cast shadows",mesh.castsShadow);
@@ -1671,7 +1791,9 @@ void EditorUI::sceneProperties(World& world,RenderSystem& renderer,LuaEngine& lu
                 ImGui::SameLine();
                 if (ImGui::Button("...##audClip")) {
                     std::string picked = browseFileDialog(L"Audio Files (*.wav;*.mp3;*.ogg;*.flac)\0*.wav;*.mp3;*.ogg;*.flac\0All Files (*.*)\0*.*\0", L"Select Audio Clip");
-                    if (!picked.empty()) obj->audio.clipPath = picked;
+                    std::string error;
+                    if(!picked.empty() && !project.importAsset(picked,ProjectManager::AssetKind::Audio,obj->audio.clipPath,error))
+                        notice(error);
                 }
 
                 ImGui::Text("Presets:");
@@ -2380,9 +2502,7 @@ void EditorUI::renderProjectTab(ProjectManager& project, World& world, RenderSys
 
 
         for (const auto& f : project.listAssets("Models")) {
-            auto ext=toLowerUtf8(fs::u8path(f).extension().u8string());
-            if(ext==".obj"||ext==".fbx"||ext==".glb"||ext==".gltf"||ext==".dae"||ext==".3ds")
-                addModel(project.getModelsDir()+"/"+f);
+            if(modelFile(f))addModel(project.getModelsDir()+"/"+f);
         }
     } else if (projectSubFolder == 1) { // Prefabs
         if (ImGui::Button("+ Save Selected as Prefab")) {
@@ -2423,13 +2543,9 @@ void EditorUI::renderProjectTab(ProjectManager& project, World& world, RenderSys
                 L"Images (*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.ico)\0*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.ico\0All Files\0*.*\0",
                 L"Import Texture into Project");
             if (!picked.empty()) {
-                std::error_code ec;
-                fs::create_directories(fs::u8path(project.getTexturesDir()), ec);
-                fs::path src = fs::u8path(picked);
-                fs::path dst = fs::u8path(project.getTexturesDir() + "/" + src.filename().u8string());
-                fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-                if (!ec) lua.appendLog("[Project] Imported texture: " + dst.u8string());
-                else lua.appendLog("[Project Error] Copy failed: " + ec.message());
+                std::string destination,error;
+                if(project.importAsset(picked,ProjectManager::AssetKind::Texture,destination,error))lua.appendLog("[Project] Imported texture: "+destination);
+                else {notice(error);lua.appendLog("[Project Error] "+error);}
             }
         }
         if(!narrow)ImGui::SameLine();
@@ -2493,12 +2609,7 @@ void EditorUI::renderProjectTab(ProjectManager& project, World& world, RenderSys
         }
     } else { // Builds
         if (ImGui::Button("Build game")) {
-            std::strncpy(buildTitleBuf, project.getProject().name.c_str(), sizeof(buildTitleBuf) - 1);
-            buildSettings.startupScene = project.getProject().activeScene;
-            if (buildIconBuf[0] == '\0' && fs::exists(fs::u8path("textures/icon.ico"))) {
-                std::strncpy(buildIconBuf, "textures/icon.ico", sizeof(buildIconBuf) - 1);
-            }
-            openBuildModal = true;
+            buildDialog(project);
         }
         ImGui::SameLine();
         if (ImGui::Button("Open builds folder")) {
@@ -2624,6 +2735,11 @@ void EditorUI::renderDocsTab() {
             "local rdId = scene.spawnRagdoll(x, y, z)\n"
             "local heldId = scene.getGrabbedObject() / scene.releaseGrab()\n"
             "local id = scene.find(name)\n"
+            "local objects = scene.findAll(name)  -- objects with the same methods as self\n"
+            "local x, y, z, dx, dy, dz = camera.getViewRay()\n"
+            "local hit = physics.raycast(x, y, z, dx, dy, dz, distance)\n"
+            "scene.decal(x, y, z, nx, ny, nz, size, seconds, r, g, b, [ownerId])\n"
+            "camera.setFlashlight(bool) / camera.setViewModel(pose)\n"
             "scene.destroy(name) / scene.setActive(name, bool)\n"
             "scene.setPosition(name, x, y, z) / scene.getPosition(name)\n"
             "scene.setRotation(name, rx, ry, rz) / scene.getRotation(name)\n"
@@ -2763,7 +2879,11 @@ void EditorUI::renderModals(ProjectManager& project, World& world, RenderSystem&
         lastBuildStatus=result.log;
         lua.appendLog("[Build] "+result.log);
         notice(result.ok?"Player build complete":"Build failed. See Console");
-        if(result.ok && revealBuild)openInExplorer(fs::u8path(result.exe).parent_path().u8string());
+        if(!result.exe.empty() && revealBuild){
+            auto folder=fs::u8path(result.exe).parent_path();
+            if(result.ok && fs::is_regular_file(fs::u8path(folder.u8string()+".zip")))folder=folder.parent_path();
+            openInExplorer(folder.u8string());
+        }
         progress.reset();
     }
     if(openBuildModal){ImGui::OpenPopup("Build game");openBuildModal=false;}
@@ -2806,15 +2926,17 @@ void EditorUI::renderModals(ProjectManager& project, World& world, RenderSystem&
             if(!picked.empty())std::snprintf(buildIconBuf,sizeof(buildIconBuf),"%s",picked.c_str());
         }
         ImGui::PopID();
+        Studio::toggle("Create ZIP for sharing",&buildSettings.makeZip);
         Studio::toggle("Open folder when finished",&revealBuild);
         ImGui::EndDisabled();
         ImGui::Spacing();ImGui::Separator();ImGui::Spacing();
         if(busy && progress){
             float percent=progress->load();
             ImGui::ProgressBar(percent,{-1.f,16});
-            ImGui::TextDisabled("Copying game files in the background");
+            ImGui::TextDisabled("%s",buildSettings.makeZip && percent>=.65f?"Compressing the ZIP archive":"Copying game files");
         }else if(!lastBuildStatus.empty())ImGui::TextWrapped("%s",lastBuildStatus.c_str());
-        else ImGui::TextWrapped("Saves the current scene and creates a new folder in Builds");
+        else ImGui::TextWrapped("Saves the scene and creates %s in Builds.",
+                                buildSettings.makeZip?"a game folder and ZIP":"a game folder");
         ImGui::Spacing();
         float half=(ImGui::GetContentRegionAvail().x-8)*.5f;
         ImGui::BeginDisabled(busy || buildTitleBuf[0]=='\0');
@@ -2833,6 +2955,7 @@ void EditorUI::renderModals(ProjectManager& project, World& world, RenderSystem&
                 lastBuildStatus="Could not save this scene";
             }else{
                 history.markSaved();
+                if(!project.saveBuildSettings(buildSettings))lua.appendLog("[Build] Cannot save build preferences");
                 progress=std::make_shared<std::atomic<float>>(0.f);
                 lastBuildStatus.clear();
                 publishTask=std::async(std::launch::async,[copy=project,cfg=buildSettings,meter=progress]{
@@ -2845,7 +2968,7 @@ void EditorUI::renderModals(ProjectManager& project, World& world, RenderSystem&
         ImGui::EndPopup();
     }
 
-    if (openImportModelModal) { ImGui::OpenPopup("Import 3D Model"); openImportModelModal = false; }
+    if (openImportModelModal) { fileError.clear();ImGui::OpenPopup("Import 3D Model"); openImportModelModal = false; }
     if (ImGui::BeginPopupModal("Import 3D Model", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::InputText("Model Path (.obj/.fbx/.gltf)", modalInputBuf, sizeof(modalInputBuf));
         ImGui::SameLine();
@@ -2858,18 +2981,19 @@ void EditorUI::renderModals(ProjectManager& project, World& world, RenderSystem&
                 modalInputBuf[sizeof(modalInputBuf) - 1] = '\0';
             }
         }
-        if (ImGui::Button("Import into Scene", ImVec2(160.0f * uiScale, 0))) {
-            pushUndo(world);
-            std::string path(modalInputBuf);
-            std::string objName = fs::u8path(path).stem().u8string();
-            if (objName.empty()) objName = "CustomModel";
-            auto* o = world.createObject(objName, ObjectShape::CustomModel, glm::vec3(0.0f), glm::vec3(1.0f));
-            o->mesh.modelPath = path;
-            o->mesh.albedo = glm::vec3(1.0f);
-            selectionType = HierarchySelection::SceneObject;
-            selectedObjectId = o->id;
-            lua.appendLog("[Assimp] Created model object: " + path);
-            ImGui::CloseCurrentPopup();
+        if(!fileError.empty())ImGui::TextWrapped("%s",fileError.c_str());
+        if(ImGui::Button("Copy into project")){
+            std::string path;
+            if(project.importAsset(modalInputBuf,ProjectManager::AssetKind::Model,path,fileError)){
+                pushUndo(world);
+                auto* o=world.createObject(fs::u8path(path).stem().u8string(),ObjectShape::CustomModel);
+                o->mesh.modelPath=path;
+                o->mesh.albedo=glm::vec3(1);
+                world.rebuildPhysicsBody(*o);
+                choose(o->id);
+                lua.appendLog("[Project] Imported model: "+path);
+                ImGui::CloseCurrentPopup();
+            }
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();

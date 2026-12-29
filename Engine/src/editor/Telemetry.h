@@ -10,7 +10,7 @@ namespace Studio {
 class GlassLayer;
 
 struct Telemetry {
-    bool stats=true,modes=true,coordinates=true;
+    bool stats=true,modes=true,coordinates=true,duringPlay=false;
 
     bool blocks() const;
     void reset();

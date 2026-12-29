@@ -17,7 +17,16 @@ import zipfile
 ENGINE = Path(__file__).resolve().parents[1]
 ROOT = ENGINE.parent
 BIN = ROOT / ".flux/Build/Engine/Release"
-NAME = "Flux3D-1.0.0-Windows-x64.zip"
+NAME = "Flux3D-1.1.0-Windows-x64.zip"
+FOUNDRY = ROOT / "Samples/Foundry"
+SAMPLE_FILES = (
+    "project.fluxproj", "Settings/Hall.views", "README.md", "assets.sha256",
+    "Tools/rig.py", "Tools/restore.py", "Assets/Foundry/CREDITS.md",
+    "Assets/Models/Stand.obj", "Assets/Models/Disc.obj", "Assets/Models/Target.mtl",
+    "Assets/Prefabs/Steel target.fluxprefab", "Assets/Prefabs/Range controller.fluxprefab",
+    "Assets/Scenes/Hall.fluxscene", "Assets/Scripts/Range.lua",
+)
+GAME_ZIP = "Foundry-07-Windows-x64.zip"
 DLLS = ("assimp-vc143-mt.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 FONTS = ("Inter-Regular.ttf", "Inter-SemiBold.ttf", "Inter-OFL.txt",
          "JetBrainsMono-Regular.ttf", "JetBrainsMono-OFL.txt")
@@ -37,12 +46,13 @@ def digest(path):
 def run(exe, log, *args):
     process = subprocess.run(
         [exe, *args], cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW,
-        timeout=120, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        timeout=300, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, check=False,
     )
     log.write_bytes(process.stdout)
     out = process.stdout.decode("utf-8", errors="replace")
-    errors = ("[FAIL]", "imgui-error", "GL error 0x", "Capture failed", "Engine test failed")
+    errors = ("[FAIL]", "imgui-error", "GL error 0x", "Capture failed", "Engine test failed",
+              "[Script Error]", "[Script onStart Error]", "[Script onUpdate Error]", "[Script Init Error]")
     require(process.returncode == 0 and not any(err in out for err in errors),
             f"{log.stem} failed ({process.returncode:#x})\n{out[-2000:]}")
     print(f"OK  {log.stem}", flush=True)
@@ -56,7 +66,17 @@ def copy(source, dest):
     shutil.copyfile(source, dest)
 
 
-def stage(work):
+def foundry_assets():
+    assets = {}
+    for line in (FOUNDRY / "assets.sha256").read_text(encoding="utf-8").splitlines():
+        sha, file = line.split("  ", 1)
+        source = FOUNDRY / file
+        require(source.resolve().is_relative_to((FOUNDRY / "Assets").resolve()), f"Unexpected path: {file}")
+        assets[file] = sha
+    return assets
+
+
+def stage(work, with_foundry=False):
     folder = work / "staging" / "Flux3D"
     copy(BIN / "Flux3D.exe", folder / "Flux3D.exe")
     for filename in ("FluxStudio.exe", "FluxPlayer.exe", *DLLS):
@@ -69,6 +89,7 @@ def stage(work):
     for name in SOUNDS:
         copy(ENGINE / "sounds" / f"{name}.wav", folder / "Engine/sounds" / f"{name}.wav")
     copy(ENGINE / "textures/icon.ico", folder / "Engine/textures/icon.ico")
+    copy(ENGINE / "templates/Game.lua", folder / "Engine/templates/Game.lua")
     copy(ROOT / "LICENSE.txt", folder / "LICENSE.txt")
     copy(ENGINE / "THIRD_PARTY.txt", folder / "Engine/THIRD_PARTY.txt")
     copy(ENGINE / "docs/START.txt", folder / "START.txt")
@@ -79,11 +100,18 @@ def stage(work):
     require((studio / "Assets/Scenes/Main.fluxscene").is_file(), "Missing demo scene")
     require(len(list((studio / "Assets/Materials").glob("*.fluxmat"))) == 5,
             "Incomplete material presets")
+    if with_foundry:
+        assets = foundry_assets()
+        for file in (*SAMPLE_FILES, *assets):
+            src = FOUNDRY / file
+            require(src.is_file() and not src.is_symlink(), f"Missing {file}. See Samples/Foundry/README.md")
+            copy(src, folder / "Projects/Foundry" / file)
     return folder
 
 
 def package(folder, archive):
     hashes = {}
+    assets = foundry_assets() if (folder / "Projects/Foundry").is_dir() else {}
     # Stable timestamps avoid leaking local dates or changing identical rebuilds.
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as z:
         for path in sorted(folder.rglob("*")):
@@ -96,19 +124,31 @@ def package(folder, archive):
                     entry.external_attr = (0o40755 << 16) | 0x10
                     z.mkdir(entry)
                 continue
-            if rel.parts[0] == "Projects":
+            sample = rel.parts[:2] == ("Projects", "Foundry")
+            file = Path(*rel.parts[2:]).as_posix()
+            if sample:
+                require(file in assets or file in SAMPLE_FILES, f"Unexpected Foundry file: {rel}")
+            elif rel.parts[0] == "Projects":
                 require(rel.parts[1] == "Studio" and path.suffix in {".fluxscene", ".fluxmat", ".fluxproj"},
                         f"Unexpected project file: {rel}")
-            require(not ("Settings" in rel.parts or path.suffix in {".log", ".pdb", ".ini", ".bak"}),
-                    f"Unexpected private file: {rel}")
+            require(("Settings" not in rel.parts or (sample and file == "Settings/Hall.views"))
+                    and path.suffix not in {".log", ".pdb", ".ini", ".bak"}, f"Unexpected private file: {rel}")
+            name = "Flux3D/" + rel.as_posix()
+            if sample and file in assets:
+                hashes[rel] = digest(path)
+                require(hashes[rel] == assets[file], f"Foundry asset differs from manifest: {rel}")
+                info = zipfile.ZipInfo(name)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with path.open("rb") as src, z.open(info, "w") as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+                continue
             data = path.read_bytes()
             if path.suffix.lower() not in {".dll", ".ttf", ".wav", ".ico"}:
+                lower = data.lower()
                 for needle in (str(ROOT), "C:\\Users\\"):
                     for encoding in ("utf-8", "utf-16le"):
                         for variant in (needle, needle.replace("\\", "/")):
-                            require(variant.lower().encode(encoding) not in data.lower(),
-                                    f"Local path in {rel}")
-            name = "Flux3D/" + rel.as_posix()
+                            require(variant.lower().encode(encoding) not in lower, f"Local path in {rel}")
             hashes[rel] = hashlib.sha256(data).hexdigest()
             z.writestr(zipfile.ZipInfo(name), data, zipfile.ZIP_DEFLATED, compresslevel=9)
     return hashes
@@ -136,7 +176,7 @@ def extract_and_test(archive, expected, work):
         return out
 
     capture(launcher, "hub", "--hub", frames=14, w=1000, h=624)
-    capture(launcher, "studio", "--hub", "--panel", "TestHub", "--verify")
+    capture(launcher, "first-project", "--hub", "--panel", "TestHub", "--verify")
     # Also run the host directly to collect its logs when the GUI launcher has no console.
     studio = root / "Engine/Bin/FluxStudio.exe"
     controls = capture(studio, "controls", "--project", root / "Projects/Studio",
@@ -148,26 +188,54 @@ def extract_and_test(archive, expected, work):
                   "step advances one physics tick", "resume simulation", "Stop restores scene contents"):
         require(play.count("[OK] " + check) == 2, f"Playback regression: {check}")
     capture(launcher, "graph", "--project", "Projects/Studio", "--panel", "Shader Graph", "--select", "3")
+    foundry = root / "Projects/Foundry"
+    if foundry.is_dir():
+        demo = capture(studio, "foundry", "--project", foundry, "--panel", "TestPlay", "--verify", frames=85)
+        for check in ("Foundry 07 / Range ready", "Stop restores scene contents", "export library geometry to OBJ",
+                      "assemble library parts at original positions"):
+            require(check in demo, f"Foundry regression: {check}")
+        capture(studio, "parts", "--project", foundry, "--panel", "Parts", "--select", "15")
+        run(launcher, work / "foundry-build.log", "--build-project", "Projects/Foundry", "Foundry 07", "--zip")
+        game = foundry / "Builds/Foundry 07.zip"
+        with zipfile.ZipFile(game) as z:
+            require(z.testzip() is None, "Foundry standalone ZIP failed CRC check")
+            z.extractall(work / "standalone")
+        exe = work / "standalone/Foundry 07/Foundry 07.exe"
+        result = capture(exe, "foundry-player", frames=64, w=1920, h=1080)
+        require("Foundry 07 / Range ready" in result, "The standalone player did not load Range.lua")
+        shutil.move(game, work / GAME_ZIP)
     for rel, sha in expected.items():
         if rel.parts[0] == "Projects":
             require(digest(root / rel) == sha, f"Demo modified by smoke test: {rel}")
 
-    run(launcher, work / "project.log", "--new-project", "Тест сцены", "studio")
+    run(launcher, work / "project.log", "--new-project", "Тест сцены", "game")
+    starter = root / "Projects/Тест сцены"
     capture(launcher, "unicode", "--project", "Projects/Тест сцены", "--verify")
-    run(launcher, work / "publish.log", "--build-project", "Projects/Studio", "Просмотр сцены")
-    build = root / "Projects/Studio/Builds/Просмотр сцены"
-    # Launch a separate copy. The player must not need the editor or its working directory.
-    player = work / "Отдельная игра"
-    shutil.copytree(build, player)
+    script = starter / "Assets/Scripts/Game.lua"
+    original = script.read_bytes()
+    script.write_bytes(b"function onStart(self)\n    local value =\nend\n")
+    broken = subprocess.run([studio, "--build-project", starter, "Bad"], cwd=root,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+                            creationflags=subprocess.CREATE_NO_WINDOW, check=False)
+    require(broken.returncode != 0 and b"Game.lua:" in broken.stdout and not (starter / "Builds/Bad").exists(),
+            "Invalid Lua was packaged or the error omitted the source location")
+    script.write_bytes(original + b'\nprint("Edited Game.lua loaded")\n')
+    run(launcher, work / "publish.log", "--build-project", "Projects/Тест сцены", "Просмотр сцены", "--zip")
+    with zipfile.ZipFile(starter / "Builds/Просмотр сцены.zip") as game:
+        require(game.testzip() is None, "Player CRC check failed")
+        game.extractall(work / "Отдельная игра")
+    player = work / "Отдельная игра/Просмотр сцены"
     require(not (player / "FluxStudio.exe").exists(), "Editor shipped inside player")
     for dll in DLLS:
         require((player / dll).is_file(), f"Missing player DLL: {dll}")
-    capture(player / "Просмотр сцены.exe", "player", "--verify", frames=18, w=1280, h=720)
+    played = capture(player / "Просмотр сцены.exe", "player", "--verify", frames=18, w=1280, h=720)
+    require("Edited Game.lua loaded" in played, "Player did not run the edited project script")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--with-foundry", action="store_true", help="include the full sample and export its player")
     args = parser.parse_args()
     require(os.name == "nt", "Windows x64 is required to exercise the packaged applications")
     qa = ROOT / ".flux/QA"
@@ -175,7 +243,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="portable-", dir=qa))
     print("QA:", work, flush=True)
     candidate = work / NAME
-    expected = package(stage(work), candidate)
+    expected = package(stage(work, args.with_foundry), candidate)
     extract_and_test(candidate, expected, work)
     output = candidate
     if not args.check_only:
@@ -184,6 +252,11 @@ def main():
         require(release.resolve().is_relative_to(ROOT), "Releases points outside Flux3D")
         output = release / NAME
         os.replace(candidate, output)
+    if args.with_foundry:
+        standalone = output.parent / GAME_ZIP
+        if not args.check_only:
+            os.replace(work / GAME_ZIP, standalone)
+        print("Game:", standalone, digest(standalone))
     print("ZIP:", output)
     print("Bytes:", output.stat().st_size)
     print("SHA256:", digest(output))

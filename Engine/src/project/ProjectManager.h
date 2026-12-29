@@ -11,16 +11,18 @@ namespace Flux {
 class World;
 struct SceneObject;
 struct RenderSettings;
+struct WorldSnapshot;
 
 struct BuildSettings {
     std::string gameTitle = "New project";
     std::string version = "1.0.0";
-    std::string author = "Flux3D Developer";
+    std::string author;
     std::string startupScene = "Main.fluxscene";
     std::string iconPath = "textures/icon.ico"; // .ico or .png/.jpg
     int width = 1280;
     int height = 720;
     bool fullscreen = false;
+    bool makeZip = true;
 };
 
 struct ProjectInfo {
@@ -54,10 +56,14 @@ public:
     bool savePrefab(const std::string& prefabName, int rootObjectId, const World& world);
     SceneObject* instantiatePrefab(const std::string& prefabPath, World& world, const glm::vec3& spawnPos = glm::vec3(0.0f));
 
+    enum class AssetKind { Model, Texture, Audio };
+    bool importAsset(const std::string& source,AssetKind kind,std::string& destination,std::string& error)const;
     bool createNewScript(const std::string& fileName, const std::string& content = "");
     static bool saveText(const std::string& path,const std::string& text,bool allowReplace=true);
     std::vector<std::string> listAssets(const std::string& subDir) const;
 
+    BuildSettings loadBuildSettings() const;
+    bool saveBuildSettings(const BuildSettings& settings) const;
     bool buildProject(const World& world, const RenderSettings& settings, const BuildSettings& buildCfg,
                       std::string& outBuildExePath, std::string& outLog);
     bool publish(const BuildSettings& buildCfg,std::string& exe,std::string& message,
@@ -74,6 +80,7 @@ public:
     std::string getBuildsDir() const;
 
 private:
+    bool readScene(const std::string&,WorldSnapshot&,RenderSettings&)const;
     ProjectInfo current;
 };
 

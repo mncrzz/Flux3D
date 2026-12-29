@@ -33,6 +33,9 @@ add_library(glad STATIC ${CMAKE_CURRENT_SOURCE_DIR}/libs/glad.c)
 target_include_directories(glad PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 add_library(stb_image STATIC ${CMAKE_CURRENT_SOURCE_DIR}/libs/stb_image.cpp)
+if(WIN32)
+    target_compile_definitions(stb_image PRIVATE STBI_WINDOWS_UTF8)
+endif()
 target_include_directories(stb_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 set(IMGUI_SOURCES
@@ -98,6 +101,8 @@ add_library(FluxRuntime STATIC
     src/renderer/AssetImports.cpp
     src/renderer/FrameMetrics.cpp
     src/renderer/EnvironmentRenderer.cpp
+    src/renderer/ViewRig.cpp
+    src/renderer/HandRig.cpp
     src/scripting/LuaEngine.cpp
     src/ui/GameUISystem.cpp
     src/audio/AudioEngine.cpp
@@ -195,7 +200,7 @@ foreach(crt IN LISTS CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
     endif()
 endforeach()
 if(NOT CMAKE_INSTALL_PREFIX STREQUAL CMAKE_SOURCE_DIR)
-    install(DIRECTORY shaders sounds fonts DESTINATION Engine)
+    install(DIRECTORY shaders sounds fonts templates DESTINATION Engine)
     install(FILES textures/icon.ico DESTINATION Engine/textures)
     install(FILES THIRD_PARTY.txt DESTINATION Engine)
     install(FILES docs/START.txt "${CMAKE_SOURCE_DIR}/LICENSE.txt" DESTINATION .)
@@ -213,4 +218,9 @@ if(BUILD_TESTING)
     add_test(NAME Physics COMMAND FluxPhysicsTests)
     set_tests_properties(Physics PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_dependencies(FluxPhysicsTests FluxPlayer)
+
+    add_executable(FluxProjectTests tests/ProjectTests.cpp)
+    target_link_libraries(FluxProjectTests PRIVATE FluxRuntime)
+    add_dependencies(FluxProjectTests FluxPlayer)
+    add_test(NAME Project COMMAND FluxProjectTests)
 endif()

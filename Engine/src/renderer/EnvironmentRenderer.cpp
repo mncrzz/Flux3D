@@ -236,7 +236,8 @@ void EnvironmentRenderer::Target::release() {
 
 EnvironmentRenderer::~EnvironmentRenderer() {
     for(auto& set:clothMaps) glDeleteTextures(3,set.data());
-    if(faceMap) glDeleteTextures(1,&faceMap);
+    handMap.release();
+    if(rigMotion)glDeleteTextures(1,&rigMotion);
     for (const auto& item:icons) glDeleteTextures(1,&item.second);
     for (auto& swatch : previews)
         glDeleteTextures(1, &swatch.thumbnail);
@@ -263,6 +264,7 @@ EnvironmentRenderer::~EnvironmentRenderer() {
 
 std::vector<Shader*> EnvironmentRenderer::shaders() {
     std::vector<Shader*> list{&surface, &sky, &depthShader, &dust, &air, &resolve, &downsample, &exposure, &lens};
+    if(rig){list.push_back(&rig->paint);list.push_back(&rig->depth);}
     return list;
 }
 
@@ -407,11 +409,14 @@ bool EnvironmentRenderer::load(const string& path, unsigned int screenQuad, bool
     };
     std::vector<Request> requests;
     const char* channels[]={"_c.dds","_n.dds","_m.dds"};
-    if(editable && fs::exists(root/"RigMaps")){
+    if(editable && fs::is_regular_file(root/"Range.frig")){
+        rig=std::make_unique<ViewRig>();
+        rig->load(root);
+    }
+    if(rig && fs::exists(root/"RigMaps")){
         const char* names[]={"fabric_leather_01","cotton_jersey","denim_fabric","fabric_leather_02"};
         for(int i=0;i<4;i++)for(int j=0;j<3;j++)
             requests.push_back({root/"RigMaps"/(string(names[i])+channels[j]),&clothMaps[i][j],nullptr,{}});
-        requests.push_back({root/"RigMaps"/"face_c.dds",&faceMap,nullptr,{}});
     }
     previews.reserve(materials.size()+5);
     auto require=[&](const std::string& key){
@@ -529,6 +534,10 @@ void EnvironmentRenderer::resize(int w, int h) {
     if (width == w && height == h) return;
     width = w;
     height = h;
+    if(rigMotion){
+        glDeleteTextures(1,&rigMotion);
+        rigMotion=0;
+    }
     mirror.init(std::max(1, w / 2), std::max(1, h / 2), true);
     volume.init(std::max(1, w / 2), std::max(1, h / 2));
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
@@ -666,6 +675,7 @@ void EnvironmentRenderer::geometry(const mat4& matrix, const vec3& origin, int p
         program.setMat4("spotVP", spotVP);
         program.setMat4("mirrorVP", mirrorVP);
         program.setVec3("camera", origin);
+        program.setVec4("ignition",rig && pass!=ProbePass?rig->ignition:vec4(0));
         program.setVec3("sunDir", header.sunDirection);
         program.setVec3("sun", header.sunlight*s.sunTint*s.sunPower);
         program.setBool("sunShadows",s.shadowsEnabled);
@@ -745,6 +755,7 @@ void EnvironmentRenderer::geometry(const mat4& matrix, const vec3& origin, int p
             if (instance!=group.instance) {
                 instance=group.instance;
                 active->setMat4("objectMatrix",piece?piece->model:mat4(1));
+                active->setBool("useBakedLight",s.bakedLighting && (!piece || piece->model==mat4(1)));
                 active->setMat3("objectNormal",piece?glm::transpose(glm::mat3(piece->inverse)):glm::mat3(1));
                 active->setVec3("objectTint",piece?piece->tint:vec3(1));
                 active->setVec2("tiling",piece?piece->tiling:glm::vec2(1));
@@ -877,9 +888,33 @@ void EnvironmentRenderer::draw(const RenderSettings& settings, const Camera& cam
     torchPosition = eye + cam.Right * .088f - cam.Up * .108f;
     torchDirection = cam.Front;
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+    if(rig)rig->update(glm::inverse(view),historyValid);
+    if(rig && rig->visible && settings.shadowsEnabled){
+        if(!handMap.depth){
+            handMap.init(1024,1024,false,true);
+            bind2D(0,handMap.depth);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_COMPARE_MODE,GL_NONE);
+        }
+        const vec3 sun=glm::normalize(header.sunDirection);
+        const vec3 anchor=glm::mix(eye,vec3(rig->ignition),.48f)-vec3(0,.086f,0);
+        const auto axis=std::abs(sun.y)>.96f?vec3(1,0,0):vec3(0,1,0);
+        const float d=rig->pose.model?.718f:.534f;
+        handLight=glm::ortho(-d,d,-d,d,.05f,3.55f)*glm::lookAt(anchor+sun*1.8f,anchor,axis);
+        handMap.begin();
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        rig->depth.use();
+        rig->depth.setMat4("vp",handLight);
+        rig->draw(rig->depth);
+    }
     if (bakeDirty || shadowsDirty || owner->castersChanged || probeSun != settings.shadowsEnabled) {
         shadow(sunMap, sunVP);
         shadowsDirty=false;
+    }
+    if (probeBaked!=settings.bakedLighting) {
+        probeBaked=settings.bakedLighting;
+        historyValid=false;
+        bakeDirty=true;
     }
     if (bakeDirty || probeSun!=settings.shadowsEnabled || (refreshAfter>=0 && time>refreshAfter)) {
         generateProbes(settings);
@@ -905,8 +940,63 @@ void EnvironmentRenderer::draw(const RenderSettings& settings, const Camera& cam
     glBindFramebuffer(GL_FRAMEBUFFER, hdr);
     glViewport(0, 0, w, h);
     geometry(vp, eye, MainPass, settings);
+    if(rig && rig->visible)drawRig(settings);
     if (!diagnostic && settings.volumetricEnabled && settings.shadowsEnabled && settings.fogDensity > 0.f) drawDust();
     glDisable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+}
+
+void EnvironmentRenderer::drawRig(const RenderSettings& settings){
+    if(!rigMotion)rigMotion=texture(width,height,GL_RGBA16F,GL_RGBA,GL_HALF_FLOAT);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,GL_TEXTURE_2D,rigMotion,0);
+    const GLenum targets[]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2,targets);
+    constexpr GLfloat zero[4]={};
+    glClearBufferfv(GL_COLOR,1,zero);
+
+    auto& paint=rig->paint;
+    paint.use();
+    paint.setMat4("lastVP",historyValid?previousVP:stableVP);
+    paint.setMat4("stableVP",stableVP);
+    paint.setMat4("vp",vp);
+    paint.setMat4("sunVP",sunVP);
+    paint.setVec3("eye",eye);
+    paint.setVec3("sunDir",header.sunDirection);
+    paint.setVec3("sun",settings.shadowsEnabled?liveSun:vec3(0));
+    paint.setInt("diagnostic",diagnostic);
+    paint.setVec3("torchDir",torchDirection);
+    paint.setBool("torch",settings.flashlight);
+    paint.setVec4("ignition",rig->ignition);
+    paint.setBool("scans",clothMaps[0][0]!=0);
+    paint.setBool("localShadow",settings.shadowsEnabled);
+    paint.setMat4("handLight",handLight);
+    auto sampler=[&](int unit,const char* name,GLuint map){
+        paint.setInt(name,unit);
+        bind2D(unit,map);
+    };
+    sampler(0,"shadowMap",sunMap.depth);
+    sampler(2,"leatherBase",clothMaps[0][0]);
+    sampler(3,"leatherN",clothMaps[0][1]);
+    sampler(4,"leatherM",clothMaps[0][2]);
+    sampler(5,"clothBase",clothMaps[2][0]);
+    sampler(6,"clothN",clothMaps[2][1]);
+    sampler(7,"clothM",clothMaps[2][2]);
+    sampler(8,"handDepth",handMap.depth);
+    sampler(9,"liningBase",clothMaps[1][0]);
+    sampler(10,"liningN",clothMaps[1][1]);
+    sampler(11,"liningM",clothMaps[1][2]);
+    sampler(12,"soleBase",clothMaps[3][0]);
+    sampler(13,"soleN",clothMaps[3][1]);
+    sampler(14,"soleM",clothMaps[3][2]);
+    const auto* wood=materialMaps("rough_wood");
+    sampler(15,"wood",wood?(*wood)[0]:0);
+    const int room=probeAt(eye);
+    paint.setInt("probe",1);
+    paint.setFloat("exterior",room==5?1.f:0.f);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_CUBE_MAP,probes[room]);
+    rig->draw(paint);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,GL_TEXTURE_2D,0,0);
 }
 
 void EnvironmentRenderer::finish(const RenderSettings& settings, GLuint color, GLuint depth, GLuint target) {
@@ -940,6 +1030,8 @@ void EnvironmentRenderer::finish(const RenderSettings& settings, GLuint color, G
     sample(resolve, "depthMap", 1, depth);
     sample(resolve, "air", 2, volume.color);
     sample(resolve, "history", 3, histories[old].color);
+    resolve.setBool("movingRig",rig && rig->visible);
+    if(rig && rig->visible)sample(resolve,"rigMotion",4,rigMotion);
     resolve.setMat4("invVP", glm::inverse(stableVP));
     resolve.setMat4("previousVP", historyValid ? previousVP : stableVP);
     resolve.setVec3("eye", eye);
@@ -978,6 +1070,8 @@ void EnvironmentRenderer::finish(const RenderSettings& settings, GLuint color, G
         sample(lens, name.c_str(), int(2 + i), bloom[i].color);
     }
     sample(lens, "depthMap", 7, depth);
+    lens.setBool("movingRig",rig && rig->visible);
+    if(rig && rig->visible)sample(lens,"rigMotion",8,rigMotion);
     lens.setMat4("previousFromCurrent", previousVP * glm::inverse(stableVP));
     const float dt = time - lastTime;
     float shutter = historyValid && settings.bodyLens && dt > .0001f && dt < .1f

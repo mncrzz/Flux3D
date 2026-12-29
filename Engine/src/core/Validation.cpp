@@ -8,6 +8,7 @@
 #include "project/ProjectManager.h"
 #include <iostream>
 #include <stdexcept>
+#include <sstream>
 namespace Flux {
 bool EnvironmentRenderer::verifyShadowMotion(World& scratch){
     // Sample the depth texture, not the editor representation. Place a proxy
@@ -58,6 +59,11 @@ void Engine::verifyProject(){
     check(test.findById(id) && test.getWorldPosition(id)==glm::vec3(4,2,1),"restore pre-play snapshot");
     if(auto* environment=renderer->getEnvironment();environment && environment->library().size()){
         auto library=environment->collisionLibrary();
+        test.clearAllObjects();
+        test.setPieceLibrary(library);
+        auto* group=library->addGroup(test,{1});
+        check(group && test.subtreeIds(group->id).size()==3 &&
+              test.getObjects().back().position==library->get(1)->center(),"assemble library parts at original positions");
         const auto origin=camera->Position;
         const glm::vec3 down(0,-1,0);
         const auto floor=library->trace(origin,down,100,true);
@@ -93,6 +99,9 @@ void Engine::verifyProject(){
             std::cout<<"[Physics] "<<surface.name<<" at "<<floor.point.y<<" -> "<<physics.point.y<<std::endl;
             check(physics.hit && physics.objectId==surface.id && std::abs(physics.distance-floor.distance)<.005f,
                   "library picking, ray test and mesh agree");
+            std::ostringstream obj;
+            check(library->writeObj(surface.mesh.part,obj) && obj.str().find("\nf ")!=std::string::npos,
+                  "export library geometry to OBJ");
             auto* piece=test.findById(surface.id);
             piece->mesh.libraryCollision=false;
             test.rebuildPhysicsBody(*piece);

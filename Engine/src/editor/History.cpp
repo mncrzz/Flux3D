@@ -69,7 +69,7 @@ bool simulationChanges(const SceneObject& a,const SceneObject& b){
            attributes(a.softbody)!=attributes(b.softbody);
 }
 auto attributes(const RenderSettings& a){
-    return std::tie(a.planarReflections,a.bodyLens,a.flashlight,a.shutterMs,a.spaceBgColor,
+    return std::tie(a.bakedLighting,a.planarReflections,a.bodyLens,a.flashlight,a.shutterMs,a.spaceBgColor,
         a.starDensity,a.nebulaIntensity,a.skyMode,a.skyboxFolder,a.shadowsEnabled,
         a.shadowOrthoSize,a.lightNearPlane,a.lightFarPlane,a.volumetricEnabled,a.volumetricSteps,
         a.scatteringG,a.fogDensity,a.volumetricIntensity,a.maxRayDistance,a.fogZoneEnabled,

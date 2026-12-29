@@ -2,6 +2,7 @@
 
 #include "renderer/EnvironmentFormat.h"
 #include <filesystem>
+#include <iosfwd>
 #include <vector>
 #include <string>
 #include <array>
@@ -42,6 +43,8 @@ public:
     bool sync(const World&, const std::vector<Group>&);
     RaycastHit trace(vec3 origin, vec3 ray, float distance, bool walking = false, int skip = 0) const;
     SceneObject* spawn(World&, int partId, vec3 bottom) const;
+    SceneObject* addGroup(World&,const std::vector<int>& keys) const;
+    bool writeObj(int part,std::ostream& out) const;
     const Part* get(int index) const { return index>0 && size_t(index)<parts.size()? &parts[index] : nullptr; }
     const Instance* getInstance(int index) const { return index>=0 ? &instances[index] : nullptr; }
     const std::vector<int>& palette() const { return catalog; }
@@ -72,6 +75,7 @@ private:
     struct Segment { U32 first, count, group, part; };
     struct Leaf { vec3 lo, hi; U32 first, count; HitSurface surface; bool skipWalk; };
     struct Change { vec3 lo, hi; };
+    std::filesystem::path meshFile;
     std::vector<Part> parts;
     std::vector<int> catalog;
     std::vector<Segment> segments;

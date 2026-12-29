@@ -102,7 +102,7 @@ bool CodeEditor::dirty()const{
 }
 void CodeEditor::status(Document& d,std::string note,bool error,int line){
     d.note=std::move(note);d.problem=error;d.line=line;
-    if(error)lastError=d.note;
+    if(error)lastError=d.name+(line?":"+std::to_string(line):"")+" "+d.note;
 }
 void CodeEditor::openLua(const std::string& file,ProjectManager& project,LuaEngine& lua){
     if(file.empty()){select(0);return;}
@@ -201,7 +201,14 @@ bool CodeEditor::write(Document& d,LuaEngine& lua,RenderSystem& renderer,bool ap
     return true;
 }
 bool CodeEditor::saveAll(LuaEngine& lua,RenderSystem& renderer){
-    for(auto& d:docs)if(d->buffer.dirty() && !write(*d,lua,renderer))return false;
+    for(int i=0;i<int(docs.size());++i){
+        auto& d=*docs[i];
+        if(d.buffer.dirty() && !write(d,lua,renderer)){
+            select(i);
+            reveal(d.line);
+            return false;
+        }
+    }
     return true;
 }
 

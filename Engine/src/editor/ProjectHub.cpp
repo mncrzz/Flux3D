@@ -72,7 +72,11 @@ std::vector<HubEntry> projects(const std::string& recent){
         ProjectManager item;
         if(!item.openProject(path))return;
         auto& info=item.getProject();
-        entries.push_back({path,info.name,info.activeScene});
+        auto scene=info.activeScene;
+        if(fs::is_regular_file(fs::u8path(item.getScriptsDir())/"Range.lua") &&
+           (scene=="Hall.fluxscene" || scene=="Range.fluxscene"))
+            scene="Демо  ·  Завод и тир  ·  Play";
+        entries.push_back({path,info.name,scene});
     };
     add(recent);
     for(auto& name:ProjectManager::listProjects()){
@@ -114,9 +118,10 @@ bool EditorUI::chooseProject(GLFWwindow* native,const LaunchOptions& opt,FrameCa
                              unsigned target,ProjectManager& project,World& world,RenderSettings& settings){
     Cover cover;
     auto entries=projects(savedProjectDir);
-    const char* names[]={"Пустая сцена","Студия материалов","Орбитальная станция"};
-    const char* details[]={"Сетка, камера и свет","Готовая сцена с пятью материалами","Пример сцены в невесомости"};
-    const Mark icons[]={Mark::Box,Mark::Material,Mark::Orbit};
+    const char* names[]={"Пустая сцена","Студия материалов","Орбитальная станция","Сбор сфер"};
+    const char* details[]={"Сетка, камера и свет","Готовая сцена с пятью материалами","Пример сцены в невесомости",
+                           "Мини-игра с управлением WASD и кодом на Lua"};
+    const Mark icons[]={Mark::Box,Mark::Material,Mark::Orbit,Mark::Play};
     std::string error,pending;
     char name[128]={};
     int preset=opt.headless() && opt.panel=="NewProject"?1:-1;
@@ -166,10 +171,10 @@ bool EditorUI::chooseProject(GLFWwindow* native,const LaunchOptions& opt,FrameCa
         float brandX=compact?x:32,brandY=compact?16:32;
         glyph(dl,Mark::Logo,{brandX,brandY+4},24,accent);
         printAt(brandX+36,brandY,"Flux3D",brandFont,26,white);
-        printAt(brandX+116,brandY+8,"1.0.0",codeFont,14,label);
+        printAt(brandX+116,brandY+8,"1.1.0",codeFont,14,label);
         if(!compact)printAt(32,H-48,"Разработчик  @meteor_dev",nullptr,15,label);
         else printAt(x+width-100,brandY+6,"@meteor_dev",nullptr,15,muted);
-        float top=compact?64.f:std::max(32.f,std::round((H-std::min(544.f,320.f+68.f*entries.size()))*.5f));
+        float top=compact?64.f:std::max(32.f,std::round((H-std::min(592.f,384.f+68.f*entries.size()))*.5f));
         bool enter=ImGui::IsKeyPressed(ImGuiKey_Enter,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter,false);
         bool esc=ImGui::IsKeyPressed(ImGuiKey_Escape,false);
         if(preset<0){
@@ -181,7 +186,7 @@ bool EditorUI::chooseProject(GLFWwindow* native,const LaunchOptions& opt,FrameCa
                 pending=browseProject();
             ImGui::PopStyleColor(2);
             ImGui::SetItemTooltip("Выбрать project.fluxproj    Ctrl+O");
-            float y=top+52,room=std::max(62.f,H-y-(compact?20:top)-264);
+            float y=top+52,room=std::max(62.f,H-y-(compact?20:top)-324);
             float listHeight=std::min(std::max(62.f,std::floor(room/68)*68.f),std::max(68.f,68.f*entries.size()));
             ImGui::SetCursorScreenPos({x,y});
             ImGui::BeginChild("##Projects",{width,listHeight});
@@ -202,7 +207,7 @@ bool EditorUI::chooseProject(GLFWwindow* native,const LaunchOptions& opt,FrameCa
             ImGui::SetCursorScreenPos({x,y});
             ImGui::BeginChild("##Templates",{width,std::max(42.f,H-y-8)});
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{8,8});
-            for(int i=0;i<3;i++)if(hubRow(names[i],strong,icons[i],names[i],details[i])){
+            for(int i:{3,0,1,2})if(hubRow(names[i],strong,icons[i],names[i],details[i])){
                 preset=i;focusName=true;error.clear();
                 name[0]=0;
             }

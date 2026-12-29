@@ -2,6 +2,7 @@
 #include "scene/World.h"
 #include "audio/AudioEngine.h"
 #include "renderer/RenderSystem.h"
+#include "renderer/EnvironmentRenderer.h"
 #include "ui/GameUISystem.h"
 #include "camera.h"
 
@@ -18,12 +19,17 @@ extern "C" {
 #include <sstream>
 #include <iostream>
 #include <filesystem>
+#include <unordered_set>
 
 namespace Flux {
 
 static const char* REGISTRY_KEY = "FluxLuaEnginePtr";
 
 namespace {
+const char* errorMessage(lua_State* state){
+    const char* text=lua_tostring(state,-1);
+    return text?text:"Lua raised a non-string error";
+}
 
 UIAnchor parseAnchorStr(const char* str) {
     if (!str) return UIAnchor::TopLeft;
@@ -138,10 +144,18 @@ LuaEngine* LuaEngine::getInstance(lua_State* state) {
 }
 
 void LuaEngine::appendLog(const std::string& msg) {
+    if(trace)std::cout<<msg<<std::endl;
     logLines.push_back(msg);
     if (logLines.size() > 200) {
         logLines.erase(logLines.begin());
     }
+}
+
+std::string LuaEngine::assetPath(const char* path)const{
+    std::string file=path;
+    if(renderRef && file.rfind("Assets/",0)==0)
+        return renderRef->getSettings().assetRoot+file.substr(6);
+    return file;
 }
 
 void LuaEngine::registerBindings() {
@@ -223,6 +237,22 @@ void LuaEngine::registerBindings() {
         return 1;
     });
     lua_setfield(L, -2, "find");
+
+    lua_pushcfunction(L, [](lua_State* s) -> int {
+        auto* eng = getInstance(s);
+        const char* name = luaL_checkstring(s, 1);
+        lua_newtable(s);
+        if (!eng || !eng->worldRef) return 1;
+        int index = 0;
+        for (const auto& obj : eng->worldRef->getObjects()) {
+            if (obj.name != name || !eng->worldRef->isGloballyActive(obj.id)) continue;
+            eng->pushSelfTable(obj.id, obj.name);
+            if (s != eng->L) lua_xmove(eng->L, s, 1);
+            lua_rawseti(s, -2, ++index);
+        }
+        return 1;
+    });
+    lua_setfield(L, -2, "findAll");
 
     lua_pushcfunction(L, [](lua_State* s) -> int {
         LuaEngine* eng = getInstance(s);
@@ -500,6 +530,20 @@ void LuaEngine::registerBindings() {
     });
     lua_setfield(L, -2, "loadScene");
 
+    lua_pushcfunction(L, [](lua_State* s) -> int {
+        auto* eng=getInstance(s);
+        auto number=[&](int i){return static_cast<float>(luaL_checknumber(s,i));};
+        const glm::vec3 point(number(1),number(2),number(3));
+        const glm::vec3 normal(number(4),number(5),number(6));
+        const float size=number(7);
+        const float life=number(8);
+        const glm::vec4 color(number(9),number(10),number(11),1.f);
+        const int owner=static_cast<int>(luaL_optinteger(s,12,0));
+        if(eng && eng->worldRef && size>0 && life>0)
+            eng->worldRef->spawnDecal(point,normal,glm::vec2(size),{},life,color,owner);
+        return 0;
+    });
+    lua_setfield(L,-2,"decal");
     lua_setglobal(L, "scene");
 
     // physics table
@@ -648,7 +692,7 @@ void LuaEngine::registerBindings() {
         float vol = static_cast<float>(luaL_optnumber(s, 2, 1.0));
         float pitch = static_cast<float>(luaL_optnumber(s, 3, 1.0));
         bool loop = (lua_toboolean(s, 4) != 0);
-        if (eng && eng->audioRef && path) eng->audioRef->playSound2D(path, vol, pitch, loop);
+        if (eng && eng->audioRef && path) eng->audioRef->playSound2D(eng->assetPath(path), vol, pitch, loop);
         return 0;
     });
     lua_setfield(L, -2, "play2D");
@@ -665,7 +709,7 @@ void LuaEngine::registerBindings() {
         float minD = static_cast<float>(luaL_optnumber(s, 8, 1.0));
         float maxD = static_cast<float>(luaL_optnumber(s, 9, 35.0));
         if (eng && eng->audioRef && path) {
-            eng->audioRef->playSound3D(path, glm::vec3(x, y, z), vol, pitch, loop, minD, maxD);
+            eng->audioRef->playSound3D(eng->assetPath(path), glm::vec3(x, y, z), vol, pitch, loop, minD, maxD);
         }
         return 0;
     });
@@ -930,6 +974,61 @@ void LuaEngine::registerBindings() {
     });
     lua_setfield(L, -2, "getRotation");
 
+    lua_pushcfunction(L, [](lua_State* s) -> int {
+        const auto* eng=getInstance(s);
+        for(auto v:{eng->viewOrigin,eng->viewDirection}){
+            lua_pushnumber(s,v.x);lua_pushnumber(s,v.y);lua_pushnumber(s,v.z);
+        }
+        return 6;
+    });
+    lua_setfield(L,-2,"getViewRay");
+
+    lua_pushcfunction(L, [](lua_State* s) -> int {
+        auto* eng=getInstance(s);
+        if(eng->renderRef)eng->renderRef->getSettings().flashlight=lua_toboolean(s,1)!=0;
+        return 0;
+    });
+    lua_setfield(L,-2,"setFlashlight");
+
+    lua_pushcfunction(L, [](lua_State* s) -> int {
+        auto* eng=getInstance(s);
+        auto* env=eng->renderRef?eng->renderRef->getEnvironment():nullptr;
+        if(!env || !env->viewRig())return luaL_error(s,"This scene needs Range.frig and Armory.frig");
+        auto& rig=*env->viewRig();
+        if(lua_isnoneornil(s,1)){rig.hide();return 0;}
+        luaL_checktype(s,1,LUA_TTABLE);
+        auto field=[&](const char* key,float fallback=0.f){
+            lua_getfield(s,1,key);
+            float value=static_cast<float>(luaL_optnumber(s,-1,fallback));
+            lua_pop(s,1);
+            if(!std::isfinite(value))luaL_error(s,"Invalid view model field %s",key);
+            return value;
+        };
+        lua_getfield(s,1,"model");
+        const auto model=luaL_checkinteger(s,-1);
+        if(model<1 || model>4)return luaL_error(s,"Expected view model 1..4");
+        lua_pop(s,1);
+        ViewRig::Pose pose;
+        pose.model=static_cast<int>(model-1);
+        pose.offset=glm::vec3(field("x"),field("y"),field("z"));
+        pose.degrees=glm::vec3(field("pitch"),field("yaw"),field("roll"));
+        pose.aim=field("aim");
+        pose.trigger=field("trigger");
+        pose.pump=field("pump");
+        pose.slide=field("slide");
+        pose.flash=field("flash");
+        pose.reach=field("reach");
+        pose.inspect=field("inspect",-1);
+        pose.reload=field("reload",-1);
+        pose.feed=field("feed");
+        pose.drift=field("drift");
+        lua_getfield(s,1,"dry");
+        pose.dry=lua_toboolean(s,-1)!=0;
+        rig.pose=pose;
+        rig.visible=true;
+        return 0;
+    });
+    lua_setfield(L,-2,"setViewModel");
     lua_setglobal(L, "camera");
 
     // render table (Post-processing & Bodycam effects)
@@ -1896,7 +1995,18 @@ void LuaEngine::reloadScript(const std::string& path) {
     for(auto it=objectScripts.begin();it!=objectScripts.end();){
         const auto& state=it->second;
         if(state.loadedPath!=path){++it;continue;}
-        if(state.envRef!=-1)luaL_unref(L,LUA_REGISTRYINDEX,state.envRef);
+        if(state.envRef!=-1){
+            lua_rawgeti(L,LUA_REGISTRYINDEX,state.envRef);
+            lua_getfield(L,-1,"onReload");
+            if(lua_isfunction(L,-1)){
+                if(lua_pcall(L,0,0,0)!=LUA_OK){
+                    appendLog("[Script onReload Error] "+std::string(errorMessage(L)));
+                    lua_pop(L,1);
+                }
+            }else lua_pop(L,1);
+            lua_pop(L,1);
+            luaL_unref(L,LUA_REGISTRYINDEX,state.envRef);
+        }
         it=objectScripts.erase(it);
     }
 }
@@ -1904,8 +2014,9 @@ void LuaEngine::reloadScript(const std::string& path) {
 bool LuaEngine::checkScript(const std::string& code,const std::string& name,std::string& message,int& line) {
     line=0;message.clear();
     if(!L){message="Lua is unavailable";return false;}
+    const size_t bom=code.compare(0,3,"\xef\xbb\xbf")==0?3:0;
     int top=lua_gettop(L);
-    int status=luaL_loadbufferx(L,code.data(),code.size(),("@"+name).c_str(),"t");
+    int status=luaL_loadbufferx(L,code.data()+bom,code.size()-bom,("@"+name).c_str(),"t");
     if(status!=LUA_OK){
         if(auto* value=lua_tostring(L,-1))message=value;
         auto colon=message.find(':');
@@ -1943,9 +2054,44 @@ std::vector<std::string> LuaEngine::symbols(const std::string& module){
     return result;
 }
 
+bool LuaEngine::checkComponents(const std::vector<SceneObject>& objects,const std::string& dir,
+                                std::string& error,std::string& file,int& line){
+    std::unordered_set<std::string> seen;
+    for(const auto& obj:objects){
+        if(!obj.script.enabled || obj.script.scriptPath.empty())continue;
+        const auto& name=obj.script.scriptPath;
+        if(!seen.insert(name).second)continue;
+        const auto leaf=std::filesystem::u8path(name);
+        if(leaf.filename()!=leaf || leaf.extension()!=".lua"){
+            error=obj.name+" needs a .lua file in Assets/Scripts";
+            return false;
+        }
+        std::ifstream in(std::filesystem::u8path(dir)/leaf,std::ios::binary);
+        if(!in){
+            error="Cannot read Scripts/"+name+" on "+obj.name;
+            return false;
+        }
+        std::ostringstream data;
+        data<<in.rdbuf();
+        if(in.bad()){
+            error="Could not read "+name;
+            return false;
+        }
+        if(!checkScript(data.str(),name,error,line)){
+            file=name;
+            error=name+":"+std::to_string(line)+" "+error;
+            return false;
+        }
+    }
+    return true;
+}
+
 void LuaEngine::updateObjectScripts(World& world, const std::string& scriptsDir, float dt) {
     if (!L) return;
 
+    if(renderRef && renderRef->getEnvironment()){
+        if(auto* rig=renderRef->getEnvironment()->viewRig())rig->visible=false;
+    }
     std::vector<int> activeIds;
     activeIds.reserve(world.getObjects().size());
     for (const auto& obj : world.getObjects()) {
@@ -1992,7 +2138,7 @@ void LuaEngine::updateObjectScripts(World& world, const std::string& scriptsDir,
 
             if(scriptSrc.compare(0,3,"\xef\xbb\xbf")==0)scriptSrc.erase(0,3);
             if (luaL_loadbufferx(L, scriptSrc.data(), scriptSrc.size(), ("@"+obj->script.scriptPath).c_str(),"t") != LUA_OK) {
-                appendLog("[Script Syntax Error] " + std::string(lua_tostring(L, -1)));
+                appendLog("[Script Syntax Error] " + std::string(errorMessage(L)));
                 lua_pop(L, 1);
                 st.failed = true;
                 continue;
@@ -2009,7 +2155,7 @@ void LuaEngine::updateObjectScripts(World& world, const std::string& scriptsDir,
             lua_setupvalue(L, -2, 1);
 
             if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-                appendLog("[Script Init Error] " + std::string(lua_tostring(L, -1)));
+                appendLog("[Script Init Error] " + std::string(errorMessage(L)));
                 lua_pop(L, 1);
                 st.failed = true;
                 continue;
@@ -2032,7 +2178,7 @@ void LuaEngine::updateObjectScripts(World& world, const std::string& scriptsDir,
             if (lua_isfunction(L, -1)) {
                 pushSelfTable(objId, objName);
                 if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-                    appendLog("[Script onStart Error] " + std::string(lua_tostring(L, -1)));
+                    appendLog("[Script onStart Error] " + std::string(errorMessage(L)));
                     lua_pop(L, 1);
                     st.failed = true;
                 }
@@ -2048,7 +2194,7 @@ void LuaEngine::updateObjectScripts(World& world, const std::string& scriptsDir,
                     pushSelfTable(cur->id, cur->name);
                     lua_pushnumber(L, dt);
                     if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
-                        appendLog("[Script onUpdate Error] " + std::string(lua_tostring(L, -1)));
+                        appendLog("[Script onUpdate Error] " + std::string(errorMessage(L)));
                         lua_pop(L, 1);
                         st.failed = true;
                     }
@@ -2126,7 +2272,7 @@ void LuaEngine::dispatchUIClicks(const std::vector<int>& clickedIds) {
             if (lua_isfunction(L, -1)) {
                 lua_pushinteger(L, id);
                 if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-                    appendLog("[UI onClick Error] " + std::string(lua_tostring(L, -1)));
+                    appendLog("[UI onClick Error] " + std::string(errorMessage(L)));
                     lua_pop(L, 1);
                 }
             } else {
@@ -2143,7 +2289,7 @@ void LuaEngine::dispatchUIClicks(const std::vector<int>& clickedIds) {
                     if (lua_isfunction(L, -1)) {
                         pushSelfTable(obj->id, obj->name);
                         if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-                            appendLog("[Script onClick Error] " + std::string(lua_tostring(L, -1)));
+                            appendLog("[Script onClick Error] " + std::string(errorMessage(L)));
                             lua_pop(L, 1);
                             sit->second.failed = true;
                         }
@@ -2160,7 +2306,7 @@ void LuaEngine::dispatchUIClicks(const std::vector<int>& clickedIds) {
 bool LuaEngine::runScript(const std::string& code, std::string* outError) {
     if (!L) return false;
     if (luaL_loadstring(L, code.c_str()) != LUA_OK) {
-        std::string err = lua_tostring(L, -1);
+        std::string err = errorMessage(L);
         lua_pop(L, 1);
         appendLog("[Lua Syntax Error] " + err);
         if (outError) *outError = err;
@@ -2168,7 +2314,7 @@ bool LuaEngine::runScript(const std::string& code, std::string* outError) {
     }
 
     if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-        std::string err = lua_tostring(L, -1);
+        std::string err = errorMessage(L);
         lua_pop(L, 1);
         appendLog("[Lua Runtime Error] " + err);
         if (outError) *outError = err;
@@ -2178,7 +2324,7 @@ bool LuaEngine::runScript(const std::string& code, std::string* outError) {
     lua_getglobal(L, "onStart");
     if (lua_isfunction(L, -1)) {
         if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-            std::string err = lua_tostring(L, -1);
+            std::string err = errorMessage(L);
             lua_pop(L, 1);
             appendLog("[Lua onStart Error] " + err);
             if (outError) *outError = err;
@@ -2206,7 +2352,7 @@ void LuaEngine::callUpdate(float dt) {
     }
     lua_pushnumber(L, dt);
     if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-        std::string err = lua_tostring(L, -1);
+        std::string err = errorMessage(L);
         lua_pop(L, 1);
         appendLog("[Lua onUpdate Error] " + err);
         updateActive = false;

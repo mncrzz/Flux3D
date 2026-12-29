@@ -153,6 +153,8 @@ private:
     float jumpFlash=0;
     char commandSearch[128]{};
     int focusedAsset=0;
+    bool allParts=false;
+    std::vector<int> matchingParts,placedParts,missingParts;
     std::string preview;
     int previewObject=0,previewFrames=0;
     std::array<glm::vec2,3> playbackButtons{};
@@ -215,8 +217,8 @@ private:
     ProjectManager* currentProject = nullptr;
 
     BuildSettings buildSettings;
-    char buildTitleBuf[128] = "SpaceDemo";
-    char buildVersionBuf[32] = "1.0.0";
+    char buildTitleBuf[256] = "";
+    char buildVersionBuf[32] = "";
     char buildAuthorBuf[64] = "";
     char buildIconBuf[256] = "";
 

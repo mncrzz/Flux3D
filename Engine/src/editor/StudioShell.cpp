@@ -79,6 +79,7 @@ void EditorUI::hudMenu(){
     ImGui::Separator();
     flag("Performance",hud.stats);flag("Render modes",hud.modes);flag("Coordinates & keys",hud.coordinates);
     ImGui::Separator();
+    flag("Show during Play",hud.duringPlay);
     flag("Glass blur",glass.enabled);
     if(ImGui::Button("Reset positions",{-1,0}))hud.reset();
     ImGui::TextDisabled("Drag a widget to move it");

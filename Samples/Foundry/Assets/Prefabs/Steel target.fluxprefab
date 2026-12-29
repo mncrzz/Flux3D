@@ -1,0 +1,29 @@
+[OBJECT]
+id=1
+parentId=0
+name=Steel target
+pos=0 0 0
+rot=0 0 0
+shape=5
+meshEnabled=1
+modelPath=Assets/Models/Stand.obj
+albedo=1 1 1
+roughness=.64
+metallic=.62
+colEnabled=1
+colShape=6
+colConvex=0
+[OBJECT]
+id=2
+parentId=1
+name=Steel disc
+pos=0 .946 0
+shape=5
+meshEnabled=1
+modelPath=Assets/Models/Disc.obj
+albedo=1 1 1
+roughness=.58
+metallic=.13
+colEnabled=1
+colShape=6
+colConvex=0

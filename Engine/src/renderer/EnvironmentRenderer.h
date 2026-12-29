@@ -2,6 +2,7 @@
 
 #include "renderer/EnvironmentFormat.h"
 #include "renderer/Shader.h"
+#include "renderer/ViewRig.h"
 #include "scene/PieceLibrary.h"
 #include <array>
 #include <filesystem>
@@ -19,6 +20,7 @@ class RenderSystem;
 class EnvironmentRenderer {
 public:
     explicit EnvironmentRenderer(RenderSystem* engine):owner(engine){}
+    ViewRig* viewRig(){return rig.get();}
     Shader& graphTemplate(){return surface;}
     struct Swatch {
         std::string name;
@@ -77,7 +79,11 @@ private:
     std::vector<Environment::Light> lamps;
     std::unordered_map<std::string, Maps> textures;
     std::array<Maps,4> clothMaps{};
-    Id faceMap=0;
+    std::unique_ptr<ViewRig> rig;
+    Target handMap;
+    Id rigMotion=0;
+    glm::mat4 handLight{1};
+    void drawRig(const RenderSettings& settings);
     int materialLimit=16384;
     std::unordered_map<int, Id> icons;
     bool catalogReady = false;
@@ -95,7 +101,7 @@ private:
     glm::vec3 eye{}, torchPosition{}, torchDirection{};
     float skyRotation = 0, skyGain = 1, time = 0, lastTime = 0;
     int width = 0, height = 0, frame = 0;
-    bool historyValid = false, bakeDirty = true, probeSun = true;
+    bool historyValid = false, bakeDirty = true, probeSun = true, probeBaked = true;
     void loadSky();
     void resize(int w, int h);
     void shadow(const Target&, const glm::mat4&);

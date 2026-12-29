@@ -24,6 +24,7 @@ uniform float uLightRange[8];
 uniform float uLightSpotCos[8];
 
 uniform vec3 albedo;
+uniform float decalOpacity;
 uniform float roughness;
 uniform int diagnostic;
 uniform bool materialPreview;
@@ -197,6 +198,14 @@ vec3 fxBase(vec2 st){
 // FLUX_GRAPH_DECLARATIONS
 void main()
 {
+    if(decalOpacity>0.){
+        vec2 p=fxLocalPosition.xz*2.;
+        float radius=length(p);
+        float coverage=1.-smoothstep(.72,1.,radius);
+        vec4 paint=hasAlbedoMap?texture(albedoMap,TexCoords):vec4(vec3(.29+.71*smoothstep(.35,.68,radius)),coverage);
+        FragColor=vec4(paint.rgb*albedo,paint.a*decalOpacity);
+        return;
+    }
     vec2 uv = TexCoords * uvTiling;
     vec3 N = normalize(Normal);
     if (hasNormalMap)

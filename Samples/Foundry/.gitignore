@@ -1,0 +1,6 @@
+/Assets/Foundry/*
+!/Assets/Foundry/CREDITS.md
+/Assets/Sound/
+!/Assets/Models/*.obj
+/Library/
+/Builds/

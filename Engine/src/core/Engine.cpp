@@ -265,6 +265,7 @@ bool Engine::initialize(int width, int height, const LaunchOptions& args) {
     if (!renderer->initialize(scrWidth, scrHeight)) return false;
     if (!gameUI->initialize()) return false;
     if (!lua->initialize(world.get(), camera.get(), window)) return false;
+    lua->setTrace(options.headless());
     lua->setAudioEngine(audio.get());
     lua->setRenderSystem(renderer.get());
     lua->setGameUISystem(gameUI.get());
@@ -502,6 +503,7 @@ void Engine::captureCursor(bool captured){
 }
 
 void Engine::startView(){
+    lua->setViewRay(camera->Position,camera->Front);
     previewWalker=0;pausedCursor=false;
     bool hasCamera=false,interactiveUI=false;
     int player=0;
@@ -546,6 +548,10 @@ void Engine::startView(){
 }
 
 void Engine::restoreEditorSession(){
+    audio->stopAll();
+    if(auto* env=renderer->getEnvironment()){
+        if(auto* rig=env->viewRig())rig->hide();
+    }
     world->releaseGrab();
     if(prePlayCamera)*camera=*prePlayCamera;
     renderer->getSettings()=prePlaySettings;
@@ -589,24 +595,17 @@ void Engine::run() {
             dt=1.f/options.fps;
         }
 
-        frameCount++;
-        titleTimer += dt;
-        if (titleTimer >= 0.25f) {
-            float fps = frameCount / titleTimer;
-            frameCount = 0;
-            titleTimer = 0.0f;
-
-            char titleBuf[128];
-            if (standaloneMode) {
-                std::snprintf(titleBuf, sizeof(titleBuf), "%s | v1.0.0 | %.0f FPS",
-                    project ? project->getProject().name.c_str() : "Flux3D Game", fps);
-            } else {
-                std::snprintf(titleBuf, sizeof(titleBuf), "Flux3D Engine v1.0.0 | Project: %s | Scene: %s | %.0f FPS",
-                    project ? project->getProject().name.c_str() : "Default",
-                    project ? project->getProject().activeScene.c_str() : "Main",
-                    fps);
+        if (!standaloneMode) {
+            ++frameCount;
+            titleTimer += dt;
+            if (titleTimer >= 0.25f) {
+                const auto& info = project->getProject();
+                auto title = "Flux3D Engine v1.1.0 | " + info.name + " | " + info.activeScene +
+                    " | " + std::to_string(int(frameCount / titleTimer + .5f)) + " FPS";
+                glfwSetWindowTitle(window, title.c_str());
+                frameCount = 0;
+                titleTimer = 0.f;
             }
-            glfwSetWindowTitle(window, titleBuf);
         }
 
         renderer->prepareEnvironment({},options.textureLimit);
@@ -708,6 +707,7 @@ void Engine::run() {
                     renderer->prepareEnvironment({},options.textureLimit);
                     renderer->syncEnvironment(*world);
                     project->initialView(*camera,renderer->getSettings());
+                    audio->stopAll();
                     startView();sceneSeconds=0;
                     lua->resetObjectScripts();
                     if (gameUI) gameUI->clearRuntime();
@@ -819,6 +819,7 @@ void Engine::run() {
 
         if (audio) audio->updateListener(renderCam->Position, renderCam->Front, renderCam->Up);
 
+        lua->setViewRay(renderCam->Position,renderCam->Front);
         int selId = (useEditorUI && !isPlaying) ? editor->getSelectedObjectId() : 0;
         int gizMode = useEditorUI ? static_cast<int>(editor->getGizmoMode()) : 0;
         int gizAxis = useEditorUI ? editor->getDraggingAxis() : -1;

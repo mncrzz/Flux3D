@@ -76,13 +76,15 @@ void AudioEngine::updateListener(const glm::vec3& position, const glm::vec3& for
 
 void AudioEngine::playSound2D(const std::string& path, float volume, float pitch, bool loop) {
     if (!initialized || !engine || path.empty()) return;
-    if (!std::filesystem::exists(path)) {
+    const auto file=std::filesystem::u8path(path);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(file,ec)) {
         std::cerr << "[AudioEngine] File not found: " << path << std::endl;
         return;
     }
 
     auto* as = new ActiveSound();
-    ma_result res = ma_sound_init_from_file(engine.get(), path.c_str(), 0, NULL, NULL, &as->sound);
+    ma_result res = ma_sound_init_from_file_w(engine.get(), file.c_str(), MA_SOUND_FLAG_ASYNC, nullptr, nullptr, &as->sound);
     if (res != MA_SUCCESS) {
         delete as;
         return;
@@ -99,13 +101,15 @@ void AudioEngine::playSound2D(const std::string& path, float volume, float pitch
 void AudioEngine::playSound3D(const std::string& path, const glm::vec3& position, float volume, float pitch,
                              bool loop, float minDistance, float maxDistance) {
     if (!initialized || !engine || path.empty()) return;
-    if (!std::filesystem::exists(path)) {
+    const auto file=std::filesystem::u8path(path);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(file,ec)) {
         std::cerr << "[AudioEngine] File not found: " << path << std::endl;
         return;
     }
 
     auto* as = new ActiveSound();
-    ma_result res = ma_sound_init_from_file(engine.get(), path.c_str(), 0, NULL, NULL, &as->sound);
+    ma_result res = ma_sound_init_from_file_w(engine.get(), file.c_str(), MA_SOUND_FLAG_ASYNC, nullptr, nullptr, &as->sound);
     if (res != MA_SUCCESS) {
         delete as;
         return;

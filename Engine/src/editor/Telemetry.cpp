@@ -83,6 +83,7 @@ std::string Telemetry::save() const{
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
     for(const auto& c:cards)stream<<c.position.x<<' '<<c.position.y<<' ';
+    stream<<int(duringPlay);
     return stream.str();
 }
 void Telemetry::load(const std::string& value){
@@ -94,12 +95,14 @@ void Telemetry::load(const std::string& value){
         if(!((p.x==-1 && p.y==-1) || (p.x>=0 && p.x<=1 && p.y>=0 && p.y<=1)))return;
     }
     for(int i=0;i<3;i++)cards[i].position=parsed[i];
+    input>>duringPlay;
 }
 
 void Telemetry::draw(GlassLayer& glassLayer,const FrameMetrics::Sample& sample,const RenderSettings& s,
                      bool env,glm::vec2 origin,glm::ivec2 size,glm::vec3 camera,
                      const glm::vec3* selected,bool playing,const std::string& keys){
-    const bool visible[]={stats,modes,coordinates};
+    const bool show=!playing || duringPlay;
+    const bool visible[]={show && stats,show && modes,show && coordinates};
     for(int i=0;i<3;++i){
         auto& c=cards[i];
         c.alpha=approach(c.alpha,visible[i]?1.f:0.f);

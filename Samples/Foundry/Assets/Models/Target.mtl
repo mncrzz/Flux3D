@@ -1,0 +1,39 @@
+newmtl Steel
+Kd .049 .054 .064
+Pr .446
+Pm .84
+
+newmtl Black
+Kd .017 .018 .021
+Pr .41
+Pm .485
+
+newmtl Fasteners
+Kd .115 .121 .121
+Pr .43
+Pm .84
+
+newmtl Rubber
+Kd .037 .038 .036
+Pr .71
+Pm .035
+
+newmtl Frame
+Kd .089 .092 .091
+Pr .64
+Pm .64
+
+newmtl Red
+Kd .63 .074 .009
+Pr .56
+Pm .035
+
+newmtl Safety
+Kd .731 .32 .034
+Pr .72
+Pm .035
+
+newmtl Ivory
+Kd .631 .599 .518
+Pr .71
+Pm .035

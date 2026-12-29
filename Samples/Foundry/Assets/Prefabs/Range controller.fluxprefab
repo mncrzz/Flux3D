@@ -1,0 +1,8 @@
+[OBJECT]
+id=1
+name=Range controller
+shape=0
+meshEnabled=0
+colEnabled=0
+scriptEnabled=1
+scriptPath=Range.lua

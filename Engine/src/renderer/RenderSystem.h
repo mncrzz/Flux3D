@@ -36,6 +36,7 @@ struct MeshBuffer {
     unsigned int EBO = 0;
     unsigned int indexCount = 0;
     unsigned int diffuseTex = 0;
+    glm::vec3 tint{1.0f};
 };
 
 struct ModelMeshData {
@@ -90,6 +91,7 @@ public:
     bool loadCustomSkybox(const std::string& folderPath);
     unsigned int getOrLoadTexture2D(const std::string& path,bool wait=true);
     const ModelAsset* getOrLoadModel(const std::string& path,bool wait=true);
+    static std::vector<std::string> modelFiles(const std::string& path);
     size_t pendingAssets()const;
     void pumpImports();
 
