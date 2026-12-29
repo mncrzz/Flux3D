@@ -37,3 +37,22 @@ textures/*.bmp
 
 .DS_Store
 Thumbs.db
+# Local caches, previous builds and workspace preferences
+/.flux/
+/Engine/Bin/
+/Engine/Settings/
+/Engine/Screenshots/
+/Projects/
+/Releases/
+/Engine/models/
+/Engine/textures/*
+!/Engine/textures/icon.ico
+__pycache__/
+*.pyc
+# Prebuilt third-party binaries required by this Windows source distribution
+!/Engine/libs/assimp/bin/
+!/Engine/libs/assimp/bin/*.dll
+!/Engine/libs/assimp/lib/x64/
+!/Engine/libs/assimp/lib/x64/*.lib
+!/Engine/libs/glfw/lib/glfw3.lib
+!/Engine/libs/bullet3/lib/*.lib

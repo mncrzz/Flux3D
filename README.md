@@ -1,84 +1,91 @@
-# Flux3D Engine
+# Flux3D
 
-[![Version](https://img.shields.io/badge/version-v1-blue.svg)]()
-[![License](https://img.shields.io/badge/license-LGPL--2.1-orange.svg)](https://github.com/mncrzz/Flux3D/blob/main/LICENSE.txt)
-[![Language](https://img.shields.io/badge/language-C%2B%2B17-green.svg)](https://web.archive.org/web/20171202203127/https://www.iso.org/standard/68564.html)
-[![Status](https://img.shields.io/badge/status-Development-orange.svg)]()
+A C++ 3D scene editor and standalone player for Windows x64, developed by **@meteor_dev**.
 
-A modern *3D engine* written in *C++*. Currently in **development**.
+[Download for Windows x64](https://github.com/mncrzz/Flux3D/releases/download/v1.0.0/Flux3D-1.0.0-Windows-x64.zip) · [Русский](#русский) · [Release notes](https://github.com/mncrzz/Flux3D/releases/tag/v1.0.0)
 
-## 🎮 Features
+![Studio in Flux3D with the rendering inspector and material browser](Engine/docs/editor.png)
 
-- **Realistic Physics** — Integration of Bullet Physics for accurate simulation of physical objects
-- **Dynamic Shadows** — Real-time shadow rendering using shadow mapping
-- **Jelly Physics** — Deformable object system based on mass points and springs
-- **Fully Interactive Scene** — Shoot objects, jump, and move freely through the environment
-- **Skybox Rendering** — Cubic environment mapping for immersive backgrounds
-- **Catppuccin Mocha UI Theme** — Beautiful and modern control interface
-- **Real-time Lighting** — Dynamic positioning and control of light sources
-- **Wireframe Mode** — Debug visualization of mesh structure
+## Try Studio
 
-## 🛠️ Technology Stack
+Extract the entire Windows archive into a writable folder. Run `Flux3D.exe` and open **Studio**. The editor requires an OpenGL 3.3 driver.
 
-- **C++17** — Popular C++ standard,
-- **OpenGL 3.3** — 3D graphics API for rendering,
-- **GLFW** — Window management and input handling,
-- **GLM** — OpenGL Math Library,
-- **Bullet Physics** — 3D physics engine,
-- **ImGui** — Immediate mode graphical user interface,
-- **stb_image** — Image loading for textures.
+1. Drag a material from **Project** onto a sphere. Double-click a material to edit it in the shader graph.
+2. Press **Ctrl+K**, search for `Exposure` and press **Enter**. Pin the setting to keep it in **Pinned**.
+3. Open **HUD** to choose which viewport widgets to show. Drag a widget to move it.
+4. Press **Play** to test the scene. **Esc** or **Stop** restores the scene. Use **Build** to export a standalone player.
 
-## 📋 Requirements
+## Build from source
 
-- **CMake 3.10** or higher
-- **C++ compiler** with C++17 support
-- **OpenGL 3.3** or higher
+Use PowerShell at the repository root with CMake, Visual Studio C++ tools for x64 and a Windows SDK. Tested with Visual Studio 2026.
 
-## 🚀 Installation & Compilation
-
-### Linux / macOS
-
-```bash
-# Clone the repository
-git clone https://github.com/mncrzz/Flux3D.git
-cd Flux3D
-
-# Create build directory
-mkdir build && cd build
-
-# Generate CMake project
-cmake ..
-
-# Compile
-make -j$(nproc)
-
-# Run the application
-./Flux3D
+```powershell
+cmake -S . -B .flux/Build -A x64 "-DCMAKE_INSTALL_PREFIX=$($PWD.Path)"
+cmake --build .flux/Build --config Release --parallel
+ctest --test-dir .flux/Build -C Release --output-on-failure
+cmake --install .flux/Build --config Release
+.\Flux3D.exe --new-project Studio studio
+.\Flux3D.exe
 ```
 
-### Windows
+Create Studio once. Reopen it with `Flux3D.exe --project Projects/Studio`. Other templates are `empty` and `orbit`. Keep assets inside your project's `Assets` folder for portability.
 
-```cmd
+The build uses C++17, OpenGL, Dear ImGui, Bullet, Assimp and Lua. Windows x64 dependencies are bundled in `Engine/libs`. To test and package a Release build, run `python -B Engine/tools/portable.py` with Python 3.12 in a Windows desktop session. The script tests the extracted editor and exported player before writing the ZIP to `Releases`.
 
-git clone https://github.com/mncrzz/Flux3D.git
-cd Flux3D
-mkdir build && cd build
-cmake ..
-cmake --build . --config Debug
+[License](LICENSE.txt) · [Third-party notices](Engine/THIRD_PARTY.txt) · [Fonts](Engine/fonts)
 
+## Русский
+
+Редактор 3D-сцен и отдельный проигрыватель для Windows x64. Разработчик — **@meteor_dev**.
+
+## Запуск
+
+Распакуйте [архив Windows x64](https://github.com/mncrzz/Flux3D/releases/download/v1.0.0/Flux3D-1.0.0-Windows-x64.zip) в доступную для записи папку. Запустите `Flux3D.exe` и откройте Studio. Нужен драйвер с поддержкой OpenGL 3.3. [Быстрый старт](Engine/docs/START.txt) описывает управление и сборку игры.
+
+- Выберите объект в сцене или в Hierarchy. Перетаскивайте материалы из Project на объект.
+- Нажмите Ctrl+K, введите `Exposure` и нажмите Enter. Булавка рядом с полем добавляет его в Pinned.
+- В меню HUD можно отключить любой виджет. Чтобы переместить виджет, перетащите его мышью.
+- Нажмите Play для проверки сцены. Esc или Stop возвращает исходное состояние.
+
+## Сборка из исходников
+
+Понадобятся CMake, Visual Studio с инструментами C++ для x64 и Windows SDK. Проверено на Visual Studio 2026. Команды выполняются из корня репозитория в PowerShell.
+
+```powershell
+cmake -S . -B .flux/Build -A x64 "-DCMAKE_INSTALL_PREFIX=$($PWD.Path)"
+cmake --build .flux/Build --config Release --parallel
+ctest --test-dir .flux/Build -C Release --output-on-failure
+cmake --install .flux/Build --config Release
+.\Flux3D.exe --new-project Studio studio
+.\Flux3D.exe
 ```
 
-> [!IMPORTANT]  
-> If you are building a project on Windows, do not change `cmake --build . --config Debug` to `cmake --build . --config Release`, otherwise an error will occur.
+Создавайте Studio один раз. Чтобы открыть существующий проект напрямую, используйте `Flux3D.exe --project Projects/Studio`. Шаблоны для `--new-project` — `empty`, `studio`, `orbit`.
 
-## 👀 Preview
+Проект использует C++17, OpenGL, Dear ImGui, Bullet, Assimp и Lua. В `Engine/libs` лежат локальные зависимости, включая готовые библиотеки Windows x64. Сборка из этого дерева не скачивает пакеты. Подробности и уведомления о лицензиях находятся в [THIRD_PARTY.txt](Engine/THIRD_PARTY.txt) и [fonts](Engine/fonts).
 
-![Flux3D Logo](logo.jpg)
+## Проверка выпуска
 
-## 🪱 Issues and feedback
+Для упаковки нужна стандартная библиотека Python 3.12. После сборки Release запустите в корне проекта
 
-Find an **issue**? [Report about it!](https://github.com/mncrzz/Flux3D/issues)
+```powershell
+python -B Engine/tools/portable.py
+```
 
----
+Скрипт создаёт Studio с нуля, проверяет распаковку, ввод в редакторе, переход в Play, сборку и запуск отдельной игры. Для графических проверок нужен сеанс Windows с OpenGL. Итоговый архив появится в `Releases`. Флаг `--check-only` оставляет тестовую копию в `.flux/QA`.
 
-Made with ❤️ by [mncrzz](https://github.com/mncrzz/) and [contributors](https://github.com/mncrzz/Flux3D/graphs/contributors)
+## Структура
+
+| Каталог | Назначение |
+| --- | --- |
+| `Engine/src/editor` | Панели, инспектор, граф материалов, редакторы Lua и GLSL |
+| `Engine/src/core` | Запуск, цикл кадра, ввод и управление Play |
+| `Engine/src/renderer`, `Engine/shaders` | Рендер сцены, материалы, постобработка и метрики |
+| `Engine/src/scene` | Объекты, компоненты, иерархия и физика |
+| `Engine/tests` | Тесты редактора кода, физики и графов материалов |
+| `Projects` | Локальные проекты. Шаблон создаётся при первом запуске по выбору пользователя |
+
+При переносе проекта храните модели, связанные текстуры и аудио внутри его папки `Assets`. Внешние абсолютные пути зависят от компьютера. Большие сцены и локальные настройки не входят в репозиторий.
+
+[Лицензия Flux3D — LGPL 2.1](LICENSE.txt)
+
