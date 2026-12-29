@@ -1,6 +1,6 @@
 # Flux3D
 
-A C++ 3D scene editor and standalone player for Windows x64, developed by **@meteor_dev**.
+Flux3D is a 3D game engine written in C++ for Windows x64. It includes a scene editor, a visual shader editor, Bullet physics and Lua scripting. Developed by **@meteor_dev**.
 
 [Download for Windows x64](https://github.com/mncrzz/Flux3D/releases/download/v1.0.0/Flux3D-1.0.0-Windows-x64.zip) · [Русский](#русский) · [Release notes](https://github.com/mncrzz/Flux3D/releases/tag/v1.0.0)
 
@@ -36,7 +36,7 @@ The build uses C++17, OpenGL, Dear ImGui, Bullet, Assimp and Lua. Windows x64 de
 
 ## Русский
 
-Редактор 3D-сцен и отдельный проигрыватель для Windows x64. Разработчик — **@meteor_dev**.
+Flux3D — игровой 3D-движок на C++ для Windows x64. В движок встроены редактор сцен, визуальный редактор шейдеров, физика Bullet и поддержка скриптов на Lua. Разработчик — **@meteor_dev**.
 
 ## Запуск
 
